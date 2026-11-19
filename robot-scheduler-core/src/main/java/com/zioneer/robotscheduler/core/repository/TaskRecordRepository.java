@@ -1,6 +1,9 @@
 package com.zioneer.robotscheduler.core.repository;
 
+import com.zioneer.robotscheduler.common.scheduler.task.DispatchStatus;
+
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -29,4 +32,17 @@ public interface TaskRecordRepository {
 
     /** 归档扫描：长期未更新且未归档的记录（终态保留到期）。 */
     List<TaskRecord> findRetentionExpired(long updatedBeforeMillis, int limit);
+
+    /**
+     * 条件写入取消请求：按记录主键定位，仅当 cancel_request 为空时生效（数据库原子判定），
+     * 并发重复 stop 恰好一个成功；返回 false 表示已存在取消请求（幂等）。
+     * 注意按 id 而非 rmf_task_id 定位——后者无唯一索引，可能多行同值导致影响行数>1。
+     */
+    boolean requestCancel(Long recordId, Map<String, Object> cancelRequest, DispatchStatus dispatchStatus);
+
+    /**
+     * 条件回填机器人编码：仅当 robot_code 为空时写入单列，不触碰其他列
+     * （整实体回写会用过期快照覆盖并发写入的 cancel_request 等字段）。
+     */
+    boolean backfillRobotCode(String rmfTaskId, String robotCode);
 }

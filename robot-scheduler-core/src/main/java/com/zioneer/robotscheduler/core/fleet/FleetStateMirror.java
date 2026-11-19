@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -19,6 +20,22 @@ public class FleetStateMirror {
 
     public void upsert(RobotSnapshot snapshot) {
         snapshotsByRobot.put(snapshot.getRobotCode(), snapshot);
+    }
+
+    public Optional<RobotSnapshot> find(String robotCode) {
+        return Optional.ofNullable(robotCode == null ? null : snapshotsByRobot.get(robotCode));
+    }
+
+    /**
+     * 原子更新：对当前快照的副本应用修改并发布（compute 保证同键串行，杜绝并发丢更新）。
+     * updater 收到当前值的副本（不存在时为 null，返回 null 表示放弃修改）；
+     * 发布后旧实例立即冻结，读者经由 CHM 的 happens-before 读到完整一致的新快照。
+     */
+    public RobotSnapshot update(String robotCode, java.util.function.UnaryOperator<RobotSnapshot> updater) {
+        return snapshotsByRobot.compute(robotCode, (key, current) -> {
+            RobotSnapshot next = updater.apply(current == null ? null : RobotSnapshot.copyOf(current));
+            return next != null ? next : current;
+        });
     }
 
     public List<RobotSnapshot> list() {

@@ -87,4 +87,50 @@ public class RobotSnapshot {
 
     /** 最近一帧 RMS 完成命令回执（用于执行闭环，raw 结构对齐 RMS）。 */
     private List<Map<String, Object>> completedCommands = List.of();
+
+    /**
+     * 写时复制：基于当前快照构建可安全修改的副本。
+     * 镜像中的实例发布后视为不可变（读者可能并发读字段），所有修改必须在副本上进行，
+     * 改完经 {@link FleetStateMirror#upsert} 重新发布——否则原地改字段对并发读者无 happens-before，
+     * 会读到"半个新帧半个旧帧"的撕裂状态。
+     *
+     * @param source 源快照，可为 null（返回空实例，供新机器人登记填充）
+     */
+    public static RobotSnapshot copyOf(RobotSnapshot source) {
+        RobotSnapshot copy = new RobotSnapshot();
+        if (source == null) {
+            return copy;
+        }
+        copy.robotCode = source.robotCode;
+        copy.robotName = source.robotName;
+        copy.fleetName = source.fleetName;
+        copy.map = source.map;
+        copy.slamMapCode = source.slamMapCode;
+        copy.bodyCharging = source.bodyCharging;
+        copy.floorId = source.floorId;
+        copy.x = source.x;
+        copy.y = source.y;
+        copy.yaw = source.yaw;
+        copy.positionValid = source.positionValid;
+        copy.battery = source.battery;
+        copy.mode = source.mode;
+        copy.currentTaskId = source.currentTaskId;
+        copy.targetPoint = source.targetPoint;
+        copy.compatibleChargers = source.compatibleChargers == null
+                ? List.of() : List.copyOf(source.compatibleChargers);
+        copy.homeWaypoint = source.homeWaypoint;
+        copy.decommissioned = source.decommissioned;
+        copy.rmsOffline = source.rmsOffline;
+        copy.replanRequested = source.replanRequested;
+        copy.online = source.online;
+        copy.dispatchable = source.dispatchable;
+        copy.dispatchBlockedReason = source.dispatchBlockedReason;
+        copy.navigationReady = source.navigationReady;
+        copy.ownedByTaskflow = source.ownedByTaskflow;
+        copy.ownedSinceMillis = source.ownedSinceMillis;
+        copy.updatedAtMillis = source.updatedAtMillis;
+        copy.completedCommands = source.completedCommands == null
+                ? List.of() : List.copyOf(source.completedCommands);
+        return copy;
+    }
 }

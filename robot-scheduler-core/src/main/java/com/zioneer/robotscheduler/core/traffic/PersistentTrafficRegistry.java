@@ -108,6 +108,12 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
     }
     @Override
     public synchronized void updateDwell(String robot, String point, String segment) {
+        if (!maps.isLoaded()) {
+            // 无图模式：驻留是观测态而非互斥授予，只更新内存不落盘（无地图版本可写），
+            // 不再每帧抛栈——地图上传激活后自动恢复落盘。申请/释放类操作仍走完整落盘校验。
+            delegate.updateDwell(robot, point, segment);
+            return;
+        }
         change(robot, () -> { delegate.updateDwell(robot, point, segment); return null; });
     }
     @Override

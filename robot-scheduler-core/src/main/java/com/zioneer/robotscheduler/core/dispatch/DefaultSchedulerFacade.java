@@ -202,9 +202,21 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             if (navTargetPoint == null || navTargetPoint.isBlank()) {
                 throw SchedulerHttpException.badRequest("nav_target_point is required");
             }
+            requireMapForDispatch();
             validateEarliestStartTime(earliestStartTime);
             return createDispatchRecord(TaskCategories.GO_TO_PLACE, taskflowId, taskId, taskTemplateCode, robotCode,
                     null, navTargetPoint, parameters, robotGroup, null);
+        }
+    }
+
+    /**
+     * 无图受理防线：地图未加载时导航任务一律 503 fail-fast（受理即拒），
+     * 明确提示上传入口——避免"受理成功后异步失败：目标点位不存在"的误导性错误。
+     */
+    private void requireMapForDispatch() {
+        if (!mapManager.isLoaded()) {
+            throw SchedulerHttpException.serviceUnavailable(
+                    "当前未加载地图，导航任务无法受理；请先通过 /api/v1/maps/upload 上传并激活地图");
         }
     }
 
@@ -222,6 +234,7 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
                 throw SchedulerHttpException.badRequest(
                         "task_template_type '" + taskTemplateType + "' is no longer supported; use 'swap_battery'");
             }
+            requireMapForDispatch();
             validateEndAction(endAction);
             validateEarliestStartTime(earliestStartTime);
             validateFleetGroupConsistency(fleetName, robotGroup);
@@ -251,17 +264,25 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             throw SchedulerHttpException.conflict(
                     "task has not received an RMF task id yet and cannot be canceled");
         }
-        // 幂等：已 cancel_requested 的任务保持可寻址，重复 stop 返回当前状态
+        // 幂等 + 并发防双写：条件更新（仅当 cancel_request 为空时写入）恰好一个并发 stop 胜出；
+        // 落败方重读记录按当前状态返回（已 cancel_requested 的任务保持可寻址）
         Map<String, Object> cancelRequest = taskRecord.getCancelRequest();
         if (cancelRequest == null) {
             cancelRequest = new LinkedHashMap<>();
             cancelRequest.put("stop_request_id", UUID.randomUUID().toString());
             cancelRequest.put("reason", reason);
             cancelRequest.put("requested_at", System.currentTimeMillis());
+            if (!taskRecordRepository.requestCancel(taskRecord.getId(), cancelRequest,
+                    DispatchStatus.CANCEL_REQUESTED)) {
+                TaskRecord fresh = taskRecordRepository.findByRmfTaskId(taskRecord.getRmfTaskId())
+                        .orElse(taskRecord);
+                return buildStopResponse(fresh);
+            }
+            // 响应用局部对象同步展示（落库以条件更新为准，不再整实体回写——
+            // 整实体回写会拿受理时读出的旧快照覆盖并发写入的其他列）
             taskRecord.setCancelRequest(cancelRequest);
             taskRecord.setDispatchStatus(DispatchStatus.CANCEL_REQUESTED);
             taskRecord.setUpdatedAtMillis(System.currentTimeMillis());
-            taskRecordRepository.update(taskRecord);
             // 内核取消链路：排队→canceled；执行中→机器人 stop + completed+cancellation（fork 语义）；
             // 内核态丢失（重启孤儿）→ 止损取消。robot_code 回退：自动分配任务受理时未指定，
             // 记录字段可能为空，取请求参数兜底（孤儿取消发 stop 依赖它）

@@ -20,6 +20,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
 @Component
 public class TaskStateMirror {
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(TaskStateMirror.class);
+
     private final Map<String, TaskStateEvent> statesByTaskId = new ConcurrentHashMap<>();
 
     private final Object repositoryLock = new Object();
@@ -40,8 +43,47 @@ public class TaskStateMirror {
 
     @EventListener
     public void onTaskStateEvent(TaskStateEvent event) {
+        TaskStateEvent current = statesByTaskId.get(event.taskId());
+        if (!shouldApply(current, event)) {
+            // 乱序防护：不同线程（受理/分配/取消/执行）发布的事件到达顺序无保证，
+            // 晚到的旧相位不得覆盖新相位（如 canceled 后到达的 queued 会"复活"任务）
+            log.debug("忽略乱序任务状态事件: task={} current={}({}) rejected={}({})",
+                    event.taskId(),
+                    current == null ? null : current.status(), current == null ? null : current.emittedAtMillis(),
+                    event.status(), event.emittedAtMillis());
+            return;
+        }
         statesByTaskId.put(event.taskId(), event);
         persistAsync(event);
+    }
+
+    /**
+     * 单调守卫：仅接受相位前进或同级更新的事件。
+     * 规则：状态等级提升 → 接受；同级且事件时间更新 → 接受；同级同刻时带机器人分配信息者优先
+     * （自动分配链路存在两份 queued：受理线程的无机器人版与分配线程的带评分版）。
+     */
+    private boolean shouldApply(TaskStateEvent current, TaskStateEvent next) {
+        if (current == null) {
+            return true;
+        }
+        int currentRank = statusRank(current.status());
+        int nextRank = statusRank(next.status());
+        if (nextRank != currentRank) {
+            return nextRank > currentRank;
+        }
+        if (next.emittedAtMillis() != current.emittedAtMillis()) {
+            return next.emittedAtMillis() > current.emittedAtMillis();
+        }
+        return current.assignedRobotName() == null && next.assignedRobotName() != null;
+    }
+
+    /** 状态等级：queued 族 0 < running 族 1 < 终态 2；未识别值按最低级处理（不越级覆盖）。 */
+    private int statusRank(String status) {
+        TaskStatus parsed = TaskStatus.fromRaw(status);
+        if (parsed.isTerminal()) {
+            return 2;
+        }
+        return parsed == TaskStatus.RUNNING ? 1 : 0;
     }
 
     /** 事件落库（观测/历史查询；失败不影响内存态）。 */
@@ -78,19 +120,19 @@ public class TaskStateMirror {
                 taskRepository.findByRmfTaskId(event.taskId()).ifPresent(taskRecord -> {
                     record.setBusinessTaskId(taskRecord.getBusinessTaskId());
                     // 自动分配任务回写 robot_code：受理时未指定（null），分配后事件携带；
-                    // 取消链路发机器人 stop 依赖记录上的 robot_code，缺失会退化为纯事件终态
+                    // 取消链路发机器人 stop 依赖记录上的 robot_code，缺失会退化为纯事件终态。
+                    // 条件单列更新：只补 robot_code，不整实体回写（否则会拿读取时的旧快照
+                    // 覆盖并发写入的 cancel_request 等其他列）
                     if (event.assignedRobotName() != null && !event.assignedRobotName().isBlank()
                             && (taskRecord.getRobotCode() == null || taskRecord.getRobotCode().isBlank())) {
-                        taskRecord.setRobotCode(event.assignedRobotName());
-                        taskRepository.update(taskRecord);
+                        taskRepository.backfillRobotCode(event.taskId(), event.assignedRobotName());
                     }
                 });
             }
             repository.upsert(record);
         } catch (Exception e) {
             // 落库失败不阻断调度主链路
-            org.slf4j.LoggerFactory.getLogger(TaskStateMirror.class)
-                    .warn("任务状态落库失败: task={} error={}", event.taskId(), e.getMessage());
+            log.warn("任务状态落库失败: task={} error={}", event.taskId(), e.getMessage());
         }
     }
 

@@ -29,4 +29,8 @@ public class SchedulerHttpException extends RuntimeException {
     public static SchedulerHttpException conflict(String message) {
         return new SchedulerHttpException(409, message);
     }
+
+    public static SchedulerHttpException serviceUnavailable(String message) {
+        return new SchedulerHttpException(503, message);
+    }
 }

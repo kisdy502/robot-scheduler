@@ -152,6 +152,10 @@ public class TaskExecutionEngine {
         try {
             executor.submit(() -> {
                 try {
+                    // 乱序防护：虚拟线程调度滞后时任务可能已被取消回收，晚到的 queued 不再发布
+                    if (taskStates.get(kernelTaskId) == null) {
+                        return;
+                    }
                     publishState(kernelTaskId, "queued", record, robotCode, goal, null);
                     execute(kernelTaskId);
                 } finally {
@@ -183,6 +187,10 @@ public class TaskExecutionEngine {
         try {
             executor.submit(() -> {
                 try {
+                    // 乱序防护：分配/取消可能先于本虚拟线程执行，已回收的任务不再发 queued
+                    if (taskStates.get(kernelTaskId) == null) {
+                        return;
+                    }
                     publishState(kernelTaskId, "queued", record, null, goal, null);
                 } catch (RuntimeException e) {
                     pendingAssignments.remove(kernelTaskId);
@@ -251,14 +259,15 @@ public class TaskExecutionEngine {
                 null, decision.summary(), Map.of("assignment_trace", decision.traceJson()));
         // 立即占用机器人：同步置 running（不等下一帧状态刷新），
         // 防止并发提交的后续任务因 mode 仍为 idle 而堆给同一台；
-        // 不动 dispatchable（执行链路 waitForRobotReady 依赖它，FleetManager 帧刷新会正常维护）
-        fleetStateMirror.list().stream()
-                .filter(robot -> robotCode.equals(robot.getRobotCode()))
-                .findFirst()
-                .ifPresent(robot -> {
-                    robot.setMode("running");
-                    fleetStateMirror.upsert(robot);
-                });
+        // 不动 dispatchable（执行链路 waitForRobotReady 依赖它，FleetManager 帧刷新会正常维护）。
+        // 写时复制：经镜像原子更新（update 内部改副本），不原地改已发布实例
+        fleetStateMirror.update(robotCode, prev -> {
+            if (prev == null) {
+                return null;
+            }
+            prev.setMode("running");
+            return prev;
+        });
         try {
             executor.submit(() -> execute(kernelTaskId));
         } catch (RuntimeException e) {
@@ -288,8 +297,9 @@ public class TaskExecutionEngine {
             return false;
         }
         pendingAssignments.remove(kernelTaskId);
-        if (state.phase() == ExecutionPhase.QUEUED) {
-            state.markCanceled();
+        // 原子判定"仍在排队"并标记取消：与执行线程的 QUEUED→RUNNING 转移互斥，
+        // 防止 cancel 走排队分支的同时执行线程已进入执行（那时必须走停止止损分支）
+        if (state.cancelFromQueue()) {
             retireTask(kernelTaskId);
             publishRaw(kernelTaskId, record, robotCode, state.goal(), "canceled", null, "排队任务取消");
             log.info("排队任务已取消: task={} robot={}", kernelTaskId, robotCode);
@@ -341,8 +351,13 @@ public class TaskExecutionEngine {
             first = true;
             log.error("冻结占用持久化失败，继续停止止损: robot_code={}", robotCode, failure);
         }
-        fleetStateMirror.list().stream().filter(robot -> robotCode.equals(robot.getRobotCode()))
-                .findFirst().ifPresent(robot -> robot.setDispatchable(false));
+        fleetStateMirror.update(robotCode, prev -> {
+            if (prev == null) {
+                return null;
+            }
+            prev.setDispatchable(false);
+            return prev;
+        });
         commandExecutor.abandon(robotCode, reason);
         if (!first) return;
         // null bodyTaskId 表示停止当前任务，避免未知业务任务 ID 导致 RMS 拒绝。
@@ -1657,8 +1672,20 @@ public class TaskExecutionEngine {
             this.canceled = true;
         }
 
-        void markRunning() {
-            this.phase = ExecutionPhase.RUNNING;
+        /** 原子排队取消：仅当仍处 QUEUED 且未取消时生效（与 markRunning 互斥决定取消分支）。 */
+        synchronized boolean cancelFromQueue() {
+            if (phase != ExecutionPhase.QUEUED || canceled) {
+                return false;
+            }
+            canceled = true;
+            return true;
+        }
+
+        /** 相位只进不退：仅 QUEUED→RUNNING 生效（取消后的任务不会被迟到的执行线程拉回运行）。 */
+        synchronized void markRunning() {
+            if (phase == ExecutionPhase.QUEUED) {
+                phase = ExecutionPhase.RUNNING;
+            }
         }
     }
 

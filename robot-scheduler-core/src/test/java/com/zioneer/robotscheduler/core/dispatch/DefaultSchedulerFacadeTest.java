@@ -174,6 +174,30 @@ class DefaultSchedulerFacadeTest {
 
     // ==================== assign-task / release-robot（旧 2084/2093/1304/2102） ====================
 
+    // 无图受理防线：地图未加载时 goto-place / dispatch_task 一律 503 fail-fast，
+    // 错误信息指向上传接口（首次部署无图场景：提醒用户先传地图再派任务）
+    @Test
+    void dispatchWithoutMap_returns503WithUploadHint() {
+        MapManager emptyMap = new MapManager(new MapMetadataParser(), mapArchiveRepository);
+        DefaultSchedulerFacade bareFacade = new DefaultSchedulerFacade(repository, chargerPool, taskStateMirror,
+                fleetStateMirror, assignmentRegistry, new SchedulerEventBus(publisher), emptyMap,
+                executionEngine, new RobotAvailabilityService(
+                        assignmentRegistry, new InMemoryTrafficRegistry()));
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        bareFacade.gotoPlace("2001", null, "R001", "WP_A", null, null, null, null, null))
+                .isInstanceOf(SchedulerHttpException.class)
+                .satisfies(e -> {
+                    SchedulerHttpException http = (SchedulerHttpException) e;
+                    assertThat(http.getHttpStatus()).isEqualTo(503);
+                    assertThat(http.getMessage()).contains("/api/v1/maps/upload");
+                });
+        org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                        bareFacade.dispatchTask("2001", null, "R001", null, null, null, null,
+                                "goto_place", null, "WP_A", null, null, null))
+                .isInstanceOf(SchedulerHttpException.class)
+                .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(503));
+    }
+
     @Test
     void assignTask_withoutRobotCode_returns501WithFixedDetail() {
         assertThatThrownBy(() -> facade.assignTask("1001", null, null, null, null, "P001", null))
@@ -430,6 +454,25 @@ class DefaultSchedulerFacadeTest {
         Map<String, Object> second = facade.stopTask("task-1", null, null, "second");
 
         assertThat(second).containsEntry("task_status", "cancel_requested");
+    }
+
+    // 并发双 stop：条件更新（cancel_request 为空才写入）恰好一个胜出，内核取消链路只触发一次，
+    // 落败请求按当前状态幂等返回（修复前 check-then-act 会双写 cancelRequest 并双触发取消）
+    @Test
+    void concurrentStopRequests_admitExactlyOneCancel() throws Exception {
+        dispatchAndInjectKernelTask("task-1", "R001", "qi.dispatch-1", "underway");
+        try (var callers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var first = callers.submit(() -> facade.stopTask("task-1", null, null, "first"));
+            var second = callers.submit(() -> facade.stopTask("task-1", null, null, "second"));
+            assertThat(first.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                    .containsEntry("task_status", "cancel_requested");
+            assertThat(second.get(10, java.util.concurrent.TimeUnit.SECONDS))
+                    .containsEntry("task_status", "cancel_requested");
+        }
+        org.mockito.Mockito.verify(executionEngine, org.mockito.Mockito.times(1))
+                .cancel(any(), any(), any(), any());
+        TaskRecord record = repository.findByBusinessTaskId("task-1").orElseThrow();
+        assertThat(record.getCancelRequest()).isNotNull();
     }
 
     // ==================== 内核事件回填与状态查询（旧 3046/3096/3254） ====================

@@ -14,6 +14,7 @@ import org.springframework.stereotype.Repository;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -40,6 +41,27 @@ public class MybatisTaskRecordRepository implements TaskRecordRepository {
                 .eq(TaskRecordEntity::getSchedulerRequestId, record.getSchedulerRequestId());
         entity.setSchedulerRequestId(null);
         mapper.update(entity, wrapper);
+    }
+
+    @Override
+    public boolean requestCancel(Long recordId, Map<String, Object> cancelRequest, DispatchStatus dispatchStatus) {
+        TaskRecordEntity patch = new TaskRecordEntity();
+        patch.setCancelRequest(cancelRequest);
+        patch.setDispatchStatus(dispatchStatus == null ? null : dispatchStatus.wireName());
+        LambdaUpdateWrapper<TaskRecordEntity> wrapper = new LambdaUpdateWrapper<TaskRecordEntity>()
+                .eq(TaskRecordEntity::getId, recordId)
+                .isNull(TaskRecordEntity::getCancelRequest);
+        return mapper.update(patch, wrapper) == 1;
+    }
+
+    @Override
+    public boolean backfillRobotCode(String rmfTaskId, String robotCode) {
+        TaskRecordEntity patch = new TaskRecordEntity();
+        patch.setRobotCode(robotCode);
+        LambdaUpdateWrapper<TaskRecordEntity> wrapper = new LambdaUpdateWrapper<TaskRecordEntity>()
+                .eq(TaskRecordEntity::getRmfTaskId, rmfTaskId)
+                .and(w -> w.isNull(TaskRecordEntity::getRobotCode).or().eq(TaskRecordEntity::getRobotCode, ""));
+        return mapper.update(patch, wrapper) == 1;
     }
 
     @Override

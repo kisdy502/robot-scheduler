@@ -142,17 +142,25 @@ public class FleetManager {
         long now = System.currentTimeMillis();
         for (RobotSnapshot snapshot : fleetStateMirror.list()) {
             if (snapshot.isOnline() && now - snapshot.getUpdatedAtMillis() > staleMillis) {
+                String robotCode = snapshot.getRobotCode();
                 String prevMode = snapshot.getMode();
                 Double prevBattery = snapshot.getBattery();
-                snapshot.setOnline(false);
-                snapshot.setDispatchable(false);
-                snapshot.setMode("unknown");
-                releaseResourcesForOffline(snapshot.getRobotCode());
-                log.warn("机器人状态过期临时下线: robot={} staleAfter={}s", snapshot.getRobotCode(),
+                // 写时复制：list() 返回的是已发布实例，下线标记在副本上修改后原子发布
+                RobotSnapshot offline = fleetStateMirror.update(robotCode, prev -> {
+                    if (prev == null) {
+                        return null;
+                    }
+                    prev.setOnline(false);
+                    prev.setDispatchable(false);
+                    prev.setMode("unknown");
+                    return prev;
+                });
+                releaseResourcesForOffline(robotCode);
+                log.warn("机器人状态过期临时下线: robot={} staleAfter={}s", robotCode,
                         properties.getStaleAfterSeconds());
-                fleetStateMirror.upsert(snapshot);
-                eventMonitor.onFrame(snapshot.getRobotCode(), true, prevMode, prevBattery,
-                        false, snapshot.getMode(), prevBattery);
+                RobotSnapshot effective = offline != null ? offline : snapshot;
+                eventMonitor.onFrame(robotCode, true, prevMode, prevBattery,
+                        false, effective.getMode(), prevBattery);
             }
         }
         releaseChargersOfOfflineRobots();
@@ -199,16 +207,13 @@ public class FleetManager {
                 // 解析异常帧防御：无编码帧丢弃
                 continue;
             }
-            RobotSnapshot existing = fleetStateMirror.list().stream()
-                    .filter(prev -> prev.getRobotCode().equals(frame.getRobotCode()))
-                    .findFirst()
-                    .orElse(null);
-            // 前帧值捕获（mergeFrame 原地修改，先取再合并）：机器人事件检测输入
+            RobotSnapshot existing = fleetStateMirror.find(frame.getRobotCode()).orElse(null);
+            // 前帧值捕获（发布后实例冻结，跨线程读取安全）：机器人事件检测输入
             Boolean prevOnline = existing == null ? null : existing.isOnline();
             String prevMode = existing == null ? null : existing.getMode();
             Double prevBattery = existing == null ? null : existing.getBattery();
-            RobotSnapshot snapshot = existing != null ? mergeFrame(existing, frame)
-                    : mergeFrame(frame, frame);
+            // 写时复制：帧融合发生在副本上，upsert 发布后旧实例立即冻结（消除并发读者撕裂读）
+            RobotSnapshot snapshot = mergeFrame(existing, frame);
             if (Boolean.TRUE.equals(frame.getRmsOffline())) {
                 // 明确离线与 stale 采用同样的保留策略，后续状态恢复再确认停止。
                 snapshot.setOnline(false);
@@ -378,8 +383,11 @@ public class FleetManager {
             stopObservations.remove(robot);
             nextStopRetryAt.remove(robot);
             syncChargerPoolFromDwell(robot, attachment.waypointId());
-            availability.updateReadiness(snapshot, evaluateDispatchable(snapshot), evaluateDispatchableReason(snapshot));
-            fleetStateMirror.upsert(snapshot);
+            // 写时复制：入参 snapshot 是已发布实例，就绪度刷新在副本上完成再发布
+            RobotSnapshot refreshed = RobotSnapshot.copyOf(snapshot);
+            availability.updateReadiness(refreshed, evaluateDispatchable(refreshed),
+                    evaluateDispatchableReason(refreshed));
+            fleetStateMirror.upsert(refreshed);
             log.info("机器人停止已确认，剩余预约转为实际驻留: robot={} waypoint={} segment={}",
                     robot, attachment.waypointId(), attachment.segmentId());
         }
@@ -460,15 +468,23 @@ public class FleetManager {
             if (!knownCodes.contains(snapshot.getRobotCode())) {
                 // 清单消失：临时下线（保留记录，帧恢复自动上线）
                 if (snapshot.isOnline()) {
+                    String robotCode = snapshot.getRobotCode();
                     String prevMode = snapshot.getMode();
                     Double prevBattery = snapshot.getBattery();
-                    snapshot.setOnline(false);
-                    snapshot.setDispatchable(false);
-                    releaseResourcesForOffline(snapshot.getRobotCode());
-                    log.warn("机器人从清单消失，临时下线: robot={}", snapshot.getRobotCode());
-                    fleetStateMirror.upsert(snapshot);
-                    eventMonitor.onFrame(snapshot.getRobotCode(), true, prevMode, prevBattery,
-                            false, snapshot.getMode(), prevBattery);
+                    // 写时复制：已发布实例不可原地修改，下线标记经 update 原子发布
+                    RobotSnapshot offline = fleetStateMirror.update(robotCode, prev -> {
+                        if (prev == null) {
+                            return null;
+                        }
+                        prev.setOnline(false);
+                        prev.setDispatchable(false);
+                        return prev;
+                    });
+                    releaseResourcesForOffline(robotCode);
+                    log.warn("机器人从清单消失，临时下线: robot={}", robotCode);
+                    RobotSnapshot effective = offline != null ? offline : snapshot;
+                    eventMonitor.onFrame(robotCode, true, prevMode, prevBattery,
+                            false, effective.getMode(), prevBattery);
                 }
             }
         }
@@ -476,31 +492,34 @@ public class FleetManager {
             if (item.getRobotCode() == null || item.getRobotCode().isBlank()) {
                 continue;
             }
-            RobotSnapshot snapshot = fleetStateMirror.list().stream()
-                    .filter(existing -> existing.getRobotCode().equals(item.getRobotCode()))
-                    .findFirst()
-                    .orElseGet(() -> {
-                        // 新机器人上线发现（对应旧栈 ensure_robot）
-                        RobotSnapshot created = new RobotSnapshot();
-                        created.setRobotCode(item.getRobotCode());
-                        created.setFleetName(item.getFleetName());
-                        log.info("清单发现新机器人: robot={}", item.getRobotCode());
-                        return created;
-                    });
-            if (item.getRobotName() != null) {
-                snapshot.setRobotName(item.getRobotName());
-            }
-            if (item.getHomeWaypoint() != null) {
-                snapshot.setHomeWaypoint(item.getHomeWaypoint());
-            }
-            if (item.getCompatibleChargers() != null && !item.getCompatibleChargers().isEmpty()) {
-                snapshot.setCompatibleChargers(item.getCompatibleChargers());
-            }
-            if (Boolean.TRUE.equals(item.getDecommissioned()) && snapshot.isOnline()) {
-                decommission(snapshot, "清单停用标记");
+            RobotSnapshot existing = fleetStateMirror.find(item.getRobotCode()).orElse(null);
+            if (Boolean.TRUE.equals(item.getDecommissioned()) && existing != null && existing.isOnline()) {
+                decommission(existing, "清单停用标记");
                 continue;
             }
-            fleetStateMirror.upsert(snapshot);
+            boolean discovered = existing == null;
+            // 静态信息合并在副本上原子完成（与 1Hz 状态帧发布互不覆盖）
+            fleetStateMirror.update(item.getRobotCode(), prev -> {
+                RobotSnapshot next = prev != null ? RobotSnapshot.copyOf(prev) : new RobotSnapshot();
+                if (prev == null) {
+                    // 新机器人上线发现（对应旧栈 ensure_robot）：仅登记标识，等状态帧刷新其余字段
+                    next.setRobotCode(item.getRobotCode());
+                    next.setFleetName(item.getFleetName());
+                }
+                if (item.getRobotName() != null) {
+                    next.setRobotName(item.getRobotName());
+                }
+                if (item.getHomeWaypoint() != null) {
+                    next.setHomeWaypoint(item.getHomeWaypoint());
+                }
+                if (item.getCompatibleChargers() != null && !item.getCompatibleChargers().isEmpty()) {
+                    next.setCompatibleChargers(item.getCompatibleChargers());
+                }
+                return next;
+            });
+            if (discovered) {
+                log.info("清单发现新机器人: robot={}", item.getRobotCode());
+            }
         }
     }
 
@@ -641,39 +660,42 @@ public class FleetManager {
     }
 
     private void decommission(RobotSnapshot snapshot, String reason) {
-        snapshot.setOnline(false);
-        snapshot.setDispatchable(false);
-        snapshot.setMode("decommissioned");
-        snapshot.setDecommissioned(true);
-        releaseResourcesForOffline(snapshot.getRobotCode());
-        log.warn("机器人停用（decommission）: robot={} reason={}", snapshot.getRobotCode(), reason);
-        fleetStateMirror.upsert(snapshot);
+        // 写时复制：入参可能是已发布实例，不可原地修改
+        RobotSnapshot next = RobotSnapshot.copyOf(snapshot);
+        next.setOnline(false);
+        next.setDispatchable(false);
+        next.setMode("decommissioned");
+        next.setDecommissioned(true);
+        releaseResourcesForOffline(next.getRobotCode());
+        log.warn("机器人停用（decommission）: robot={} reason={}", next.getRobotCode(), reason);
+        fleetStateMirror.upsert(next);
     }
 
     private boolean isDecommissioned(RobotSnapshot frame) {
         return Boolean.TRUE.equals(frame.getDecommissioned());
     }
 
-    /** 帧数据合并到已有快照（保留静态信息，坐标/电量取新帧）。 */
+    /** 帧数据合并（写时复制：在现有快照的副本上融合，保留静态信息，坐标/电量取新帧；不修改入参）。 */
     private RobotSnapshot mergeFrame(RobotSnapshot existing, RobotSnapshot frame) {
-        existing.setRobotCode(frame.getRobotCode());
-        existing.setRobotName(frame.getRobotName() == null ? existing.getRobotName() : frame.getRobotName());
-        existing.setFleetName(frame.getFleetName() == null ? existing.getFleetName() : frame.getFleetName());
-        existing.setX(frame.getX());
-        existing.setY(frame.getY());
-        existing.setYaw(frame.getYaw());
-        existing.setPositionValid(frame.isPositionValid());
-        existing.setBattery(frame.getBattery());
-        existing.setMap(frame.getMap());
-        existing.setCompletedCommands(frame.getCompletedCommands());
-        existing.setReplanRequested(frame.isReplanRequested());
+        RobotSnapshot merged = RobotSnapshot.copyOf(existing == null ? frame : existing);
+        merged.setRobotCode(frame.getRobotCode());
+        merged.setRobotName(frame.getRobotName() == null ? merged.getRobotName() : frame.getRobotName());
+        merged.setFleetName(frame.getFleetName() == null ? merged.getFleetName() : frame.getFleetName());
+        merged.setX(frame.getX());
+        merged.setY(frame.getY());
+        merged.setYaw(frame.getYaw());
+        merged.setPositionValid(frame.isPositionValid());
+        merged.setBattery(frame.getBattery());
+        merged.setMap(frame.getMap());
+        merged.setCompletedCommands(frame.getCompletedCommands());
+        merged.setReplanRequested(frame.isReplanRequested());
         // 管理接口档案字段（地图标识/本体充电标记）：帧携带时刷新（1Hz 新鲜度优于清单 10s）
         if (frame.getSlamMapCode() != null) {
-            existing.setSlamMapCode(frame.getSlamMapCode());
+            merged.setSlamMapCode(frame.getSlamMapCode());
         }
         if (frame.getBodyCharging() != null) {
-            existing.setBodyCharging(frame.getBodyCharging());
+            merged.setBodyCharging(frame.getBodyCharging());
         }
-        return existing;
+        return merged;
     }
 }

@@ -90,6 +90,51 @@ class TaskStateMirrorTest {
                 .hasValueSatisfying(updated -> assertThat(updated.getRobotCode()).isEqualTo("R001"));
     }
 
+    // 乱序防护：终态后晚到的 queued/underway 不再把任务"复活"（不同线程发布的事件到达顺序无保证）
+    @Test
+    void lateEventAfterTerminal_doesNotResurrectTask() {
+        TaskStateMirror mirror = new TaskStateMirror();
+        long base = System.currentTimeMillis();
+        mirror.onTaskStateEvent(TaskStateEvent.withMessage("move.x", "queued", "go_to_place",
+                Map.of(), null, null, null, null, null, base));
+        mirror.onTaskStateEvent(TaskStateEvent.withMessage("move.x", "canceled", "go_to_place",
+                Map.of(), null, null, null, null, "排队任务取消", base + 10));
+        // 晚到的旧相位（时间戳更早的 queued 与更晚的 underway）都必须被拒绝
+        mirror.onTaskStateEvent(TaskStateEvent.withMessage("move.x", "queued", "go_to_place",
+                Map.of(), null, null, null, null, null, base + 5));
+        mirror.onTaskStateEvent(TaskStateEvent.withMessage("move.x", "underway", "go_to_place",
+                Map.of(), null, "fleet", "R1", null, "导航中", base + 20));
+        assertThat(mirror.find("move.x")).isPresent()
+                .hasValueSatisfying(event -> assertThat(event.status()).isEqualTo("canceled"));
+    }
+
+    // 自动分配双 queued 竞争：同级同刻时带机器人分配信息的事件胜出（保留评分明细语义）
+    @Test
+    void sameTimestampQueuedEvents_preferRobotAssigned() {
+        TaskStateMirror mirror = new TaskStateMirror();
+        mirror.onTaskStateEvent(TaskStateEvent.withMessage("move.auto", "queued", "go_to_place",
+                Map.of(), null, null, null, null, null, 100L));
+        mirror.onTaskStateEvent(TaskStateEvent.withMessage("move.auto", "queued", "go_to_place",
+                Map.of(), null, "fleet", "R1", null, "评分选中", 100L));
+        assertThat(mirror.find("move.auto")).isPresent()
+                .hasValueSatisfying(event -> {
+                    assertThat(event.status()).isEqualTo("queued");
+                    assertThat(event.assignedRobotName()).isEqualTo("R1");
+                });
+    }
+
+    // 同级事件按时间戳前进：更新的 underway 不被更早的 queued 覆盖
+    @Test
+    void sameRankEvents_applyInTimestampOrder() {
+        TaskStateMirror mirror = new TaskStateMirror();
+        mirror.onTaskStateEvent(TaskStateEvent.withMessage("move.y", "underway", "go_to_place",
+                Map.of(), null, "fleet", "R1", null, "导航中", 200L));
+        mirror.onTaskStateEvent(TaskStateEvent.withMessage("move.y", "queued", "go_to_place",
+                Map.of(), null, "fleet", "R1", null, null, 100L));
+        assertThat(mirror.find("move.y")).isPresent()
+                .hasValueSatisfying(event -> assertThat(event.status()).isEqualTo("underway"));
+    }
+
     private static class InMemoryTaskStateRepository implements TaskStateRecordRepository {
         private final Map<String, TaskStateRecord> byTaskId = new ConcurrentHashMap<>();
 

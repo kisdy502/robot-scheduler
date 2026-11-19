@@ -1,9 +1,11 @@
 package com.zioneer.robotscheduler.core.testsupport;
 
+import com.zioneer.robotscheduler.common.scheduler.task.DispatchStatus;
 import com.zioneer.robotscheduler.core.repository.TaskRecord;
 import com.zioneer.robotscheduler.core.repository.TaskRecordRepository;
 
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -89,6 +91,33 @@ public class InMemoryTaskRecordRepository implements TaskRecordRepository {
 
     public List<TaskRecord> all() {
         return List.copyOf(recordsByRequestId.values());
+    }
+
+    @Override
+    public synchronized boolean requestCancel(Long recordId, Map<String, Object> cancelRequest,
+                                              DispatchStatus dispatchStatus) {
+        TaskRecord record = recordsByRequestId.values().stream()
+                .filter(item -> recordId != null && recordId.equals(item.getId()))
+                .findFirst()
+                .orElse(null);
+        if (record == null || record.getCancelRequest() != null) {
+            return false;
+        }
+        record.setCancelRequest(new LinkedHashMap<>(cancelRequest));
+        record.setDispatchStatus(dispatchStatus);
+        record.setUpdatedAtMillis(System.currentTimeMillis());
+        return true;
+    }
+
+    @Override
+    public synchronized boolean backfillRobotCode(String rmfTaskId, String robotCode) {
+        TaskRecord record = findByRmfTaskId(rmfTaskId).orElse(null);
+        if (record == null || (record.getRobotCode() != null && !record.getRobotCode().isBlank())) {
+            return false;
+        }
+        record.setRobotCode(robotCode);
+        record.setUpdatedAtMillis(System.currentTimeMillis());
+        return true;
     }
 
     public void clear() {
