@@ -31,17 +31,23 @@ public class NavigationGraph {
 
     private final MapMetadata source;
 
-    /** floorId → 楼层规划图。 */
+    /**
+     * floorId → 楼层规划图。
+     */
     private final Map<String, FloorGraph> floorGraphs = new LinkedHashMap<>();
 
-    /** floorId → waypointId → 点位。 */
+    /**
+     * floorId → waypointId → 点位。
+     */
     private final Map<String, Map<String, WaypointMetadata>> waypointsByFloor = new LinkedHashMap<>();
 
     private NavigationGraph(MapMetadata source) {
         this.source = source;
     }
 
-    /** 从地图元数据构建规划图（不可变对象，地图热切换时整体替换）。 */
+    /**
+     * 从地图元数据构建规划图（不可变对象，地图热切换时整体替换）。
+     */
     public static NavigationGraph from(MapMetadata metadata) {
         NavigationGraph graph = new NavigationGraph(metadata);
         for (FloorMetadata floor : metadata.getFloors()) {
@@ -95,7 +101,9 @@ public class NavigationGraph {
         return Math.hypot(to.getX() - from.getX(), to.getY() - from.getY());
     }
 
-    /** 三次贝塞尔曲线长度（16 段折线采样积分，精度满足 ETA 估算）。 */
+    /**
+     * 三次贝塞尔曲线长度（16 段折线采样积分，精度满足 ETA 估算）。
+     */
     static double bezierCurveLength(double x0, double y0, double x1, double y1,
                                     double x2, double y2, double x3, double y3) {
         int samples = 16;
@@ -160,7 +168,9 @@ public class NavigationGraph {
 
     // ==================== 查询 API ====================
 
-    /** 源元数据（只读引用，热切换判断用）。 */
+    /**
+     * 源元数据（只读引用，热切换判断用）。
+     */
     public MapMetadata source() {
         return source;
     }
@@ -173,12 +183,16 @@ public class NavigationGraph {
         return List.copyOf(floorGraphs.keySet());
     }
 
-    /** 按楼层+索引取点位。 */
+    /**
+     * 按楼层+索引取点位。
+     */
     public Optional<WaypointMetadata> waypoint(String floorId, String waypointId) {
         return Optional.ofNullable(waypointsByFloor.getOrDefault(floorId, Map.of()).get(waypointId));
     }
 
-    /** 全图按 id 解析点位（id 全局唯一时直接命中；跨层时优先默认楼层）。 */
+    /**
+     * 全图按 id 解析点位（id 全局唯一时直接命中；跨层时优先默认楼层）。
+     */
     public Optional<WaypointMetadata> waypoint(String waypointId) {
         for (Map<String, WaypointMetadata> index : waypointsByFloor.values()) {
             WaypointMetadata waypoint = index.get(waypointId);
@@ -189,7 +203,9 @@ public class NavigationGraph {
         return Optional.empty();
     }
 
-    /** 按 id 或 name 解析（对外 API 的 nav_target_point 支持 id 与名称两种传值）。 */
+    /**
+     * 按 id 或 name 解析（对外 API 的 nav_target_point 支持 id 与名称两种传值）。
+     */
     public Optional<WaypointMetadata> waypointByIdOrName(String floorId, String idOrName) {
         FloorGraph floorGraph = floorGraphs.get(floorId);
         if (floorGraph == null) {
@@ -204,7 +220,9 @@ public class NavigationGraph {
         return Optional.empty();
     }
 
-    /** 指定类型点位查询（如充电位 type=charge、停靠位 type=parking）。 */
+    /**
+     * 指定类型点位查询（如充电位 type=charge、停靠位 type=parking）。
+     */
     public List<WaypointMetadata> waypointsByType(String floorId, com.zioneer.robotscheduler.core.map.WaypointType type) {
         FloorGraph floorGraph = floorGraphs.get(floorId);
         if (floorGraph == null) {
@@ -215,7 +233,9 @@ public class NavigationGraph {
                 .toList();
     }
 
-    /** 是否存在点位（id 或 name）。 */
+    /**
+     * 是否存在点位（id 或 name）。
+     */
     public boolean hasWaypoint(String floorId, String idOrName) {
         return waypointByIdOrName(floorId, idOrName).isPresent();
     }
@@ -226,14 +246,18 @@ public class NavigationGraph {
      * <p>封锁段/封锁点在搜索前从图中排除（而非事后检查最短路），保证绕行正确性。
      * 封锁点含静止机器人驻留点（场景：死端必经点被静止机器人堵住 → 无路可达 → 等待其离开）。</p>
      */
-    /** 规划（五参便捷重载，无封锁点）。 */
+    /**
+     * 规划（五参便捷重载，无封锁点）。
+     */
     public Optional<NavigationRoute> plan(String floorId, String fromWaypointId, String toWaypointId,
                                           double robotMaxSpeed, Set<String> blockedSegmentIds) {
         return plan(floorId, fromWaypointId, toWaypointId, robotMaxSpeed, blockedSegmentIds, Set.of());
     }
 
-    /** 规划（完整版）：封锁段/封锁点在搜索前从图排除；封锁点含静止机器人驻留点。
-     *  起终点顶点永远保留（防机器人被自己的驻留点堵死：起点=自己的驻留点场景）。 */
+    /**
+     * 规划（完整版）：封锁段/封锁点在搜索前从图排除；封锁点含静止机器人驻留点。
+     * 起终点顶点永远保留（防机器人被自己的驻留点堵死：起点=自己的驻留点场景）。
+     */
     public Optional<NavigationRoute> plan(String floorId, String fromWaypointId, String toWaypointId,
                                           double robotMaxSpeed, Set<String> blockedSegmentIds,
                                           Set<String> blockedWaypointIds) {
@@ -291,7 +315,9 @@ public class NavigationGraph {
         return Optional.of(new NavigationRoute(floorId, waypointIds, segments, totalLength, etaSeconds));
     }
 
-    /** 构建排除封锁段/封锁点的搜索图；keepVertices 中的顶点强制保留（起终点）。 */
+    /**
+     * 构建排除封锁段/封锁点的搜索图；keepVertices 中的顶点强制保留（起终点）。
+     */
     private SimpleDirectedWeightedGraph<String, SegmentEdge> filterGraph(
             SimpleDirectedWeightedGraph<String, SegmentEdge> source, Set<String> blockedSegmentIds,
             Set<String> blockedWaypointIds, Set<String> keepVertices) {
@@ -316,11 +342,15 @@ public class NavigationGraph {
         return filtered;
     }
 
-    /** 多起点规划候选：起点 waypoint + 接入代价（秒，机器人实际位置到该起点的折算耗时）。 */
+    /**
+     * 多起点规划候选：起点 waypoint + 接入代价（秒，机器人实际位置到该起点的折算耗时）。
+     */
     public record StartOption(String waypointId, double approachSeconds) {
     }
 
-    /** 多起点规划结果：选中路线 + 选中起点及其接入代价；totalSeconds 为候选间比较口径。 */
+    /**
+     * 多起点规划结果：选中路线 + 选中起点及其接入代价；totalSeconds 为候选间比较口径。
+     */
     public record MultiStartRoute(NavigationRoute route, String startWaypointId, double approachSeconds) {
 
         public double totalSeconds() {
@@ -441,7 +471,9 @@ public class NavigationGraph {
     private record FloorGraph(SimpleDirectedWeightedGraph<String, SegmentEdge> jgraph, FloorMetadata floor) {
     }
 
-    /** 段边解析（路段中间起步场景：吸附到段但不在任何点阈值内时，取段端点作为规划起点）。 */
+    /**
+     * 段边解析（路段中间起步场景：吸附到段但不在任何点阈值内时，取段端点作为规划起点）。
+     */
     public Optional<SegmentEdge> segmentEdge(String floorId, String segmentId) {
         FloorGraph floorGraph = floorGraphs.get(floorId);
         if (floorGraph == null || segmentId == null) {
@@ -452,12 +484,16 @@ public class NavigationGraph {
                 .findFirst();
     }
 
-    /** 图边：携带路径段调度属性。 */
+    /**
+     * 图边：携带路径段调度属性。
+     */
     public record SegmentEdge(String segmentId, String pathId, String fromWaypointId, String toWaypointId,
                               double lengthMeters, double maxSpeed, boolean obstacleAvoidance) {
     }
 
-    /** 跨层连接索引（向后兼容预留）。 */
+    /**
+     * 跨层连接索引（向后兼容预留）。
+     */
     public Map<String, List<String>> interFloorEndpointIndex() {
         Map<String, List<String>> index = new HashMap<>();
         for (var connection : source.getInterFloorConnections()) {
