@@ -68,6 +68,8 @@ class FleetManagerTest {
     private MapManager mapManager;
     private RobotCommandExecutor commandExecutor;
     private FleetManager fleetManager;
+    @org.mockito.Mock
+    private com.zioneer.robotscheduler.core.fleet.RobotEventMonitor eventMonitor;
 
     @BeforeEach
     void setUp() {
@@ -79,7 +81,7 @@ class FleetManagerTest {
         commandExecutor = new RobotCommandExecutor(stateGateway);
         fleetManager = new FleetManager(stateSource, mirror, taskStateMirror, mapManager,
                 trafficRegistry, new com.zioneer.robotscheduler.core.traffic.ActiveRouteRegistry(mapManager),
-                org.mockito.Mockito.mock(com.zioneer.robotscheduler.core.fleet.RobotEventMonitor.class),
+                eventMonitor,
                 properties, commandExecutor, chargerPoolMock,
                 new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()),
                 new ExternalActivityMirror());
@@ -439,6 +441,47 @@ class FleetManagerTest {
         } catch (Exception e) {
             throw new IllegalStateException(e);
         }
+    }
+
+    // 位置冻结哨兵：任务执行中坐标比特级不变超过阈值 → FEED/POSITION_FROZEN 告警；
+    // 位置恢复变化即复位，再冻结再告警（周期重警）
+    @Test
+    void frozenFeedWhileRunning_emitsPositionFrozenEventAndResetsOnMove() throws Exception {
+        mapManager.activateFromJson(SIMPLE_MAP, null, null);
+        properties.setPositionFrozenWarnSeconds(0.01); // 10ms 阈值，测试加速
+        taskStateMirror.onTaskStateEvent(new TaskStateEvent("t1", "underway", "go_to_place",
+                Map.of(), null, "RG_20260407_00001", "R001", 1L));
+
+        fleetManager.onStateTick(List.of(frame("R001", 3, 0, 80.0, "F1"))); // 建立锚点
+        assertThat(mirror.list().get(0).getMode()).isEqualTo("running");
+        Thread.sleep(50);
+        fleetManager.onStateTick(List.of(frame("R001", 3, 0, 80.0, "F1"))); // 冻结 → 告警
+        org.mockito.Mockito.verify(eventMonitor).onPositionFrozen(org.mockito.ArgumentMatchers.eq("R001"),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.eq(3.0),
+                org.mockito.ArgumentMatchers.eq(0.0));
+
+        fleetManager.onStateTick(List.of(frame("R001", 3.5, 0, 80.0, "F1"))); // 移动 → 复位
+        Thread.sleep(50);
+        fleetManager.onStateTick(List.of(frame("R001", 3.5, 0, 80.0, "F1"))); // 新锚点再冻结 → 再告警
+        org.mockito.Mockito.verify(eventMonitor).onPositionFrozen(org.mockito.ArgumentMatchers.eq("R001"),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.eq(3.5),
+                org.mockito.ArgumentMatchers.eq(0.0));
+    }
+
+    // 空闲机器人位置量化不变（mock/长时间静止常态）不触发告警，防事件刷屏
+    @Test
+    void frozenFeedWhileIdle_doesNotAlarm() throws Exception {
+        mapManager.activateFromJson(SIMPLE_MAP, null, null);
+        properties.setPositionFrozenWarnSeconds(0.01);
+        fleetManager.onStateTick(List.of(frame("R002", 0, 0, 80.0, "F1")));
+        Thread.sleep(50);
+        fleetManager.onStateTick(List.of(frame("R002", 0, 0, 80.0, "F1")));
+        assertThat(mirror.list().get(0).getMode()).isEqualTo("idle");
+        org.mockito.Mockito.verify(eventMonitor, org.mockito.Mockito.never())
+                .onPositionFrozen(org.mockito.ArgumentMatchers.anyString(),
+                        org.mockito.ArgumentMatchers.anyLong(),
+                        org.mockito.ArgumentMatchers.anyDouble(),
+                        org.mockito.ArgumentMatchers.anyDouble());
     }
 
     private RobotSnapshot frame(String robotCode, double x, double y, double battery, String mapName) {

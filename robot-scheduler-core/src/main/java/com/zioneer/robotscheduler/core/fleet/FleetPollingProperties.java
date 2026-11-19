@@ -28,6 +28,13 @@ public class FleetPollingProperties {
     private double offGraphWarningIntervalSeconds = 30.0;
 
     /**
+     * 位置冻结告警阈值（秒）：坐标完全未变超过该时长且任务执行中（mode=running）时告警。
+     * 默认 360s 大于交通等待上限（300s），排队等待不误报；真实 SLAM 馈送即使静止也有噪声，
+     * 比特级长期不变 = 上游位置上报链路疑似冻结（RMS 位置冻结事故的调度侧哨兵）。
+     */
+    private double positionFrozenWarnSeconds = 360.0;
+
+    /**
      * RMS 地图编码 → 调度地图 floorId 映射（如 L1=F1）；
      * 空表示 RMS map_name 与 floorId 一致，直接透传。
      */

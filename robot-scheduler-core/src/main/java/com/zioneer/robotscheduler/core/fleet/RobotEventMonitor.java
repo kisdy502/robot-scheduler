@@ -232,6 +232,22 @@ public class RobotEventMonitor {
     }
 
     /**
+     * 位置上报疑似冻结（坐标比特级长期不变而任务执行中——上游馈送断了，不是机器人没动）。
+     * 只在冻结期间周期提示，位置恢复变化即停；静止空闲机器人不触发（调用方按 mode 门槛过滤）。
+     */
+    public void onPositionFrozen(String robotCode, long frozenMillis, double x, double y) {
+        try {
+            record(robotCode, "FEED", "POSITION_FROZEN", "WARN", null,
+                    String.format("(%.3f, %.3f)", x, y),
+                    String.format("位置上报疑似冻结: 任务执行中坐标 %.1f 秒完全未变（检查 RMS 位置上报链路）",
+                            frozenMillis / 1000.0),
+                    false);
+        } catch (Exception e) {
+            log.warn("位置冻结事件记录失败: robot={} error={}", robotCode, e.getMessage());
+        }
+    }
+
+    /**
      * 机器人使用权变化（上层应用抢占/释放；调度领域事件，前端任务时间线可见）。
      *
      * @param taskflowId 占用方任务流标识

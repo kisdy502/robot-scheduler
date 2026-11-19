@@ -75,6 +75,12 @@ public class FleetManager {
     /** 移动检测：robotCode → 当前是否移动中（外部任务保底）。 */
     private final Map<String, Boolean> movingFlags = new ConcurrentHashMap<>();
 
+    /** 位置冻结检测：robotCode → 冻结锚点坐标 {x, y}（与当前帧精确相等则视为未变）。 */
+    private final Map<String, double[]> frozenAnchorByRobot = new ConcurrentHashMap<>();
+
+    /** 位置冻结检测：robotCode → 锚点首次观测时间戳（告警后重置以实现周期重警）。 */
+    private final Map<String, Long> frozenSinceByRobot = new ConcurrentHashMap<>();
+
     public FleetManager(RobotStateSource stateSource, FleetStateMirror fleetStateMirror,
                         TaskStateMirror taskStateMirror, MapManager mapManager,
                         TrafficRegistry trafficRegistry,
@@ -236,6 +242,8 @@ public class FleetManager {
             snapshot.setMode(deriveMode(snapshot, moving));
             availability.updateReadiness(snapshot, evaluateDispatchable(snapshot), evaluateDispatchableReason(snapshot));
             fleetStateMirror.upsert(snapshot);
+            // 位置冻结哨兵：坐标比特级长期不变而任务执行中 → 上游馈送疑似冻结（纯观测）
+            detectFrozenFeed(snapshot);
             // 地图一致性事件（变化检测在 monitor 内部去重）
             eventMonitor.onMapIdentity(snapshot.getRobotCode(), snapshot.getSlamMapCode(),
                     mapManager.activeMetadata()
@@ -261,6 +269,41 @@ public class FleetManager {
                 }
                 commandExecutor.onCompletedCommands(robotCode, frame.getCompletedCommands());
             }
+        }
+    }
+
+    /**
+     * 位置冻结哨兵：坐标与锚点精确相等持续超过阈值且 mode=running 时告警。
+     * 真实 SLAM 馈送即使静止也有噪声，比特级长期不变说明上游位置上报链路断了
+     * （机器人没动 ≠ 位置没上报）；交通等待上限 300s 低于默认阈值 360s，排队不误报。
+     * 位置变化即复位；告警后重置计时实现周期重警；离线/无效坐标跳过并复位。
+     */
+    private void detectFrozenFeed(RobotSnapshot snapshot) {
+        String robotCode = snapshot.getRobotCode();
+        if (!snapshot.isOnline() || !snapshot.isPositionValid()) {
+            frozenAnchorByRobot.remove(robotCode);
+            frozenSinceByRobot.remove(robotCode);
+            return;
+        }
+        long now = System.currentTimeMillis();
+        double[] anchor = frozenAnchorByRobot.get(robotCode);
+        if (anchor != null && anchor[0] == snapshot.getX() && anchor[1] == snapshot.getY()) {
+            Long sinceBoxed = frozenSinceByRobot.get(robotCode);
+            long since = sinceBoxed == null ? now : sinceBoxed;
+            long frozenMillis = now - since;
+            long thresholdMillis = (long) (properties.getPositionFrozenWarnSeconds() * 1000);
+            if (frozenMillis >= thresholdMillis) {
+                if ("running".equals(snapshot.getMode())) {
+                    eventMonitor.onPositionFrozen(robotCode, frozenMillis,
+                            snapshot.getX(), snapshot.getY());
+                    log.warn("位置上报疑似冻结: robot={} 任务执行中坐标 {} 秒完全未变（检查 RMS 位置上报链路）",
+                            robotCode, frozenMillis / 1000);
+                }
+                frozenSinceByRobot.put(robotCode, now);
+            }
+        } else {
+            frozenAnchorByRobot.put(robotCode, new double[]{snapshot.getX(), snapshot.getY()});
+            frozenSinceByRobot.put(robotCode, now);
         }
     }
 

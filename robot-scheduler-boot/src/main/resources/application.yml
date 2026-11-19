@@ -45,6 +45,9 @@ robot:
       inventory-interval-millis: ${FLEET_INVENTORY_INTERVAL_MILLIS:10000}
       stale-after-seconds: 15.0
       off-graph-warning-interval-seconds: 30.0
+      # 位置冻结哨兵（秒）：任务执行中坐标完全未变超过该时长 → FEED/POSITION_FROZEN 告警
+      # （默认 360s 大于交通等待上限 300s，排队等待不误报；真实馈送静止也有噪声，比特级不变=上游冻结）
+      position-frozen-warn-seconds: 360
       # RMS 地图编码 → 调度地图 floorId 映射（当前 RMS 用 L1，地图编辑器用 F1）
       map-name-mapping:
         L1: F1
