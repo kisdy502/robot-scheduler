@@ -123,6 +123,75 @@ class TaskExecutionEngineTest {
         assertThat(trafficRegistry.dwellOwner("WP_B")).isEqualTo("R001");
     }
 
+    // 确定性失败立即失败：车队镜像不可见的机器人不等就绪等待（30s），直接带原因失败
+    @Test
+    void invisibleRobot_failsImmediatelyWithoutReadyWait() {
+        engine.robotReadyTimeoutSeconds = 30; // 抬高等待上限：若误走等待路径，await 必然超时失败
+        String task = engine.submit(record("invisible-robot", "go_to_place", "R404"), "R404",
+                new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher).publishEvent(
+                org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
+                        && task.equals(state.taskId()) && "failed".equals(state.status())
+                        && String.valueOf(state.message()).contains("不可见"))));
+    }
+
+    // 确定性失败立即失败：decommissioned 停用机器人不等待，直接失败
+    @Test
+    void decommissionedRobot_failsImmediately() {
+        engine.robotReadyTimeoutSeconds = 30;
+        robotReady("R001", 0, 0);
+        fleetStateMirror.update("R001", prev -> {
+            prev.setDecommissioned(true);
+            return prev;
+        });
+        String task = engine.submit(record("decommissioned-robot", "go_to_place", "R001"), "R001",
+                new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher).publishEvent(
+                org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
+                        && task.equals(state.taskId()) && "failed".equals(state.status())
+                        && String.valueOf(state.message()).contains("decommissioned"))));
+    }
+
+    // 确定性失败立即失败：机器人 SLAM 地图与调度激活图不一致，直接失败
+    @Test
+    void mapMismatchRobot_failsImmediately() {
+        engine.robotReadyTimeoutSeconds = 30;
+        robotReady("R001", 0, 0);
+        fleetStateMirror.update("R001", prev -> {
+            prev.setSlamMapCode("map999X");
+            return prev;
+        });
+        String task = engine.submit(record("map-mismatch", "go_to_place", "R001"), "R001",
+                new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher).publishEvent(
+                org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
+                        && task.equals(state.taskId()) && "failed".equals(state.status())
+                        && String.valueOf(state.message()).contains("地图与调度不一致"))));
+    }
+
+    // 瞬态原因不受影响：paused 机器人仍走就绪等待（超时才失败，不立即失败）
+    @Test
+    void pausedRobot_stillWaitsForReadyTimeout() {
+        engine.robotReadyTimeoutSeconds = 2;
+        robotReady("R001", 0, 0);
+        fleetStateMirror.update("R001", prev -> {
+            prev.setMode("paused");
+            prev.setDispatchable(false);
+            return prev;
+        });
+        String task = engine.submit(record("paused-robot", "go_to_place", "R001"), "R001",
+                new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
+        // 等待期内不应出现 failed（证明没有误伤瞬态等待语义）
+        verify(publisher, org.mockito.Mockito.after(1_000).never()).publishEvent(
+                org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
+                        && task.equals(state.taskId()) && "failed".equals(state.status())));
+        // 就绪等待超时后失败，原因带"等待超时"
+        await().atMost(6, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher).publishEvent(
+                org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
+                        && task.equals(state.taskId()) && "failed".equals(state.status())
+                        && String.valueOf(state.message()).contains("等待超时"))));
+    }
+
     // 零边路线最终到位也要应用楼层和区域限速，不能因没有拓扑边就下发全局最高速度。
     @Test
     void finalApproach_keepsFloorAndZoneSpeedLimits() {

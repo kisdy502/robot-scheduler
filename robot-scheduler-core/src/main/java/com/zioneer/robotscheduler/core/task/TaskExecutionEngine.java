@@ -429,6 +429,14 @@ public class TaskExecutionEngine {
             if (state.isCanceled() || taskStates.get(kernelTaskId) == null) {
                 return;
             }
+            // 确定性失败立即失败：不可见/停用/地图不一致三类原因 30s 内不会自愈，
+            // 等待只会延长任务悬挂（还占着地图绑定阻塞切图），受理后直接带精确原因失败
+            String deterministicReason = deterministicBlockReason(robotCode, state);
+            if (deterministicReason != null) {
+                publishTerminal(kernelTaskId, state, "failed",
+                        "机器人 " + robotCode + " 不可派发（" + deterministicReason + "），立即失败（确定性原因不会自愈）");
+                return;
+            }
             boolean ready;
             try {
                 ready = waitForRobotReady(kernelTaskId, robotCode, state);
@@ -992,6 +1000,30 @@ public class TaskExecutionEngine {
         } catch (java.util.concurrent.ExecutionException e) {
             return RobotCommandExecutor.CommandResult.failed("命令执行异常: " + e.getCause().getMessage());
         }
+    }
+
+    /**
+     * 确定性不可派发预检：车队镜像不可见 / decommissioned 停用 / SLAM 地图与激活图不一致。
+     * 这三类原因属于配置或人工操作问题，就绪等待的时限内不会自愈——立即失败并把精确原因透传上层。
+     * 返回 null = 无确定性障碍（离线/停止确认/充电/忙碌/离图等瞬态原因仍走就绪等待）。
+     */
+    private String deterministicBlockReason(String robotCode, KernelTaskState state) {
+        com.zioneer.robotscheduler.core.fleet.RobotSnapshot snapshot = fleetStateMirror.find(robotCode).orElse(null);
+        if (snapshot == null) {
+            return "机器人不可见（车队镜像无此机器人）";
+        }
+        if (Boolean.TRUE.equals(snapshot.getDecommissioned())) {
+            return "机器人已停用（decommissioned），不参与调度";
+        }
+        String slamMapCode = snapshot.getSlamMapCode();
+        if (slamMapCode != null && !slamMapCode.isBlank()) {
+            String activeMap = state.mapBinding.snapshot().map(MapSnapshot::metadata)
+                    .map(m -> m.getMapName()).orElse(null);
+            if (activeMap != null && !activeMap.equals(slamMapCode)) {
+                return "机器人地图与调度不一致（机器人: " + slamMapCode + " vs 调度: " + activeMap + "），已禁止派发";
+            }
+        }
+        return null;
     }
 
     private boolean waitForRobotReady(String kernelTaskId, String robotCode, KernelTaskState state) {
