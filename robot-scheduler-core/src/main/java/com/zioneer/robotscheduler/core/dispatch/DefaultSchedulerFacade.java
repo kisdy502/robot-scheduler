@@ -1,5 +1,28 @@
 package com.zioneer.robotscheduler.core.dispatch;
 
+import com.zioneer.robotscheduler.core.dispatch.request.AssignTaskCommand;
+import com.zioneer.robotscheduler.core.dispatch.request.DispatchTaskCommand;
+import com.zioneer.robotscheduler.core.dispatch.request.GotoPlaceCommand;
+import com.zioneer.robotscheduler.core.dispatch.request.ListTasksQuery;
+import com.zioneer.robotscheduler.core.dispatch.request.RuntimeSnapshotQuery;
+import com.zioneer.robotscheduler.core.dispatch.request.StopTaskCommand;
+import com.zioneer.robotscheduler.core.dispatch.response.AssignTaskData;
+import com.zioneer.robotscheduler.core.dispatch.response.ChargerAssignData;
+import com.zioneer.robotscheduler.core.dispatch.response.DispatchData;
+import com.zioneer.robotscheduler.core.dispatch.response.ExternalOperationData;
+import com.zioneer.robotscheduler.core.dispatch.response.ForceReleaseData;
+import com.zioneer.robotscheduler.core.dispatch.response.HeartbeatData;
+import com.zioneer.robotscheduler.core.dispatch.response.PreSwitchCheckData;
+import com.zioneer.robotscheduler.core.dispatch.response.ResourcesStatusData;
+import com.zioneer.robotscheduler.core.dispatch.response.RobotResourcesData;
+import com.zioneer.robotscheduler.core.dispatch.response.RobotUseData;
+import com.zioneer.robotscheduler.core.dispatch.response.SceneReloadData;
+import com.zioneer.robotscheduler.core.dispatch.response.SceneResourceStatusData;
+import com.zioneer.robotscheduler.core.dispatch.response.StopTaskData;
+import com.zioneer.robotscheduler.core.dispatch.response.TaskListData;
+import com.zioneer.robotscheduler.core.dispatch.response.TaskStateData;
+import com.zioneer.robotscheduler.core.dispatch.response.TaskStatusData;
+import com.zioneer.robotscheduler.core.dispatch.response.RuntimeSnapshotData;
 import com.zioneer.robotscheduler.core.fleet.RobotAvailabilityService;
 import com.zioneer.robotscheduler.common.scheduler.SchedulerConstants;
 import com.zioneer.robotscheduler.common.scheduler.task.DispatchStatus;
@@ -24,6 +47,7 @@ import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -56,7 +80,7 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     private final RobotAvailabilityService availability;
 
     @Override
-    public Map<String, Object> startExternalOperation(String owner, String robot, String operation) {
+    public ExternalOperationData startExternalOperation(String owner, String robot, String operation) {
         try (var binding = mapManager.bindTask()) {
             availability.assertExternalStartAllowed(robot);
             return operationData(assignmentRegistry.startOperation(owner, robot, operation));
@@ -64,33 +88,33 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     }
 
     @Override
-    public Map<String, Object> finishExternalOperation(String owner, String robot, String operation) {
+    public ExternalOperationData finishExternalOperation(String owner, String robot, String operation) {
         return operationData(assignmentRegistry.finishOperation(owner, robot, operation));
     }
 
     @Override
-    public Map<String, Object> robotUse(String robot) {
+    public RobotUseData robotUse(String robot) {
         if (robot == null || robot.isBlank()) throw SchedulerHttpException.badRequest("robot_code is required");
         synchronized (assignmentRegistry) {
             String owner = assignmentRegistry.ownerOf(robot);
             if (owner != null) {
                 assignmentRegistry.touch(owner);
             }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("robot_code", robot);
-            data.put("taskflow_id", owner);
-            data.put("owned_since_ms", owner == null ? null : assignmentRegistry.ownerSince(owner));
-            data.put("owner_heartbeat_ms", owner == null ? null : assignmentRegistry.ownerHeartbeat(owner));
             var operation = assignmentRegistry.activeOperation(robot);
-            data.put("external_operation", operation == null ? null : operationData(operation));
-            data.put("available_for_new_taskflow", assignmentRegistry.canAllocate(robot, null));
+            RobotUseData data = new RobotUseData();
+            data.setRobotCode(robot);
+            data.setTaskflowId(owner);
+            data.setOwnedSinceMs(owner == null ? null : assignmentRegistry.ownerSince(owner));
+            data.setOwnerHeartbeatMs(owner == null ? null : assignmentRegistry.ownerHeartbeat(owner));
+            data.setExternalOperation(operation == null ? null : operationData(operation));
+            data.setAvailableForNewTaskflow(assignmentRegistry.canAllocate(robot, null));
             return data;
         }
     }
 
     /** 使用权心跳（租约续期）：上层业务流存续期间的显式活动信号（长外部作业期间必调）。 */
     @Override
-    public Map<String, Object> ownershipHeartbeat(String taskflowId) {
+    public HeartbeatData ownershipHeartbeat(String taskflowId) {
         if (taskflowId == null || taskflowId.isBlank()) {
             throw SchedulerHttpException.badRequest("taskflow_id is required");
         }
@@ -100,9 +124,9 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
                 throw SchedulerHttpException.notFound("taskflow holds no robot: " + taskflowId);
             }
             assignmentRegistry.touch(taskflowId);
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("taskflow_id", taskflowId);
-            data.put("heartbeat_ms", System.currentTimeMillis());
+            HeartbeatData data = new HeartbeatData();
+            data.setTaskflowId(taskflowId);
+            data.setHeartbeatMs(System.currentTimeMillis());
             return data;
         }
     }
@@ -111,38 +135,36 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
      * 强制释放（运维逃生门）：有活动调度任务时 409 并附任务清单（先 stop 再来）；无任务直接放。
      */
     @Override
-    public Map<String, Object> forceReleaseRobot(String robotCode, String reason) {
+    public ForceReleaseData forceReleaseRobot(String robotCode, String reason) {
         if (robotCode == null || robotCode.isBlank()) throw SchedulerHttpException.badRequest("robot_code is required");
         synchronized (assignmentRegistry) {
             String owner = assignmentRegistry.ownerOf(robotCode);
+            ForceReleaseData data = new ForceReleaseData();
+            data.setRobotCode(robotCode);
             if (owner == null) {
-                Map<String, Object> data = new LinkedHashMap<>();
-                data.put("robot_code", robotCode);
-                data.put("released", false);
-                data.put("message", "机器人无使用权占用（无需释放）");
+                data.setReleased(false);
+                data.setMessage("机器人无使用权占用（无需释放）");
                 return data;
             }
             if (!assignmentRegistry.forceRelease(robotCode, reason)) {
                 throw SchedulerHttpException.conflict(
                         "机器人存在未终态调度任务，请先 stop-task 后再强制释放: owner=" + owner);
             }
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("robot_code", robotCode);
-            data.put("released", true);
-            data.put("taskflow_id", owner);
-            data.put("reason", reason);
+            data.setReleased(true);
+            data.setTaskflowId(owner);
+            data.setReason(reason);
             return data;
         }
     }
 
-    private Map<String, Object> operationData(TaskAssignmentRegistry.OperationUse operation) {
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("robot_code", operation.robotCode());
-        data.put("taskflow_id", operation.taskflowId());
-        data.put("operation_id", operation.operationId());
-        data.put("state", operation.state());
-        data.put("started_at", operation.startedAt());
-        data.put("finished_at", operation.finishedAt());
+    private ExternalOperationData operationData(TaskAssignmentRegistry.OperationUse operation) {
+        ExternalOperationData data = new ExternalOperationData();
+        data.setRobotCode(operation.robotCode());
+        data.setTaskflowId(operation.taskflowId());
+        data.setOperationId(operation.operationId());
+        data.setState(operation.state());
+        data.setStartedAt(operation.startedAt());
+        data.setFinishedAt(operation.finishedAt());
         return data;
     }
 
@@ -170,42 +192,37 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     }
 
     @Override
-    public Map<String, Object> assignTask(String taskflowId, List<String> taskTemplateTypeList,
-                                          String robotCode, String robotType, String robotGroup,
-                                          String navPointStart, Integer priority) {
+    public AssignTaskData assignTask(AssignTaskCommand command) {
         // 旧栈语义：自动分配需要车队状态集成，当前 robot_code 必填，否则 501
-        if (robotCode == null || robotCode.isBlank()) {
+        if (command.robotCode() == null || command.robotCode().isBlank()) {
             throw new SchedulerHttpException(501,
                     "automatic robot allocation requires fleet state integration; robot_code is required for now");
         }
-        assignmentRegistry.assign(taskflowId, robotCode);
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("robot_code", robotCode);
+        assignmentRegistry.assign(command.taskflowId(), command.robotCode());
+        AssignTaskData data = new AssignTaskData();
+        data.setRobotCode(command.robotCode());
         return data;
     }
 
     @Override
-    public Map<String, Object> releaseRobot(String taskflowId, String robotCode) {
+    public void releaseRobot(String taskflowId, String robotCode) {
         if (taskflowId == null || taskflowId.isBlank()) {
             throw SchedulerHttpException.badRequest("taskflow_id is required");
         }
         assignmentRegistry.release(taskflowId, robotCode);
-        return null;
     }
 
     @Override
-    public Map<String, Object> gotoPlace(String taskflowId, String taskId, String robotCode,
-                                         String navTargetPoint, String robotGroup, String taskTemplateId,
-                                         String taskTemplateCode, String earliestStartTime,
-                                         Map<String, Object> parameters) {
+    public DispatchData gotoPlace(GotoPlaceCommand command) {
         try (var admissionBinding = mapManager.bindTask()) {
-            if (navTargetPoint == null || navTargetPoint.isBlank()) {
+            if (command.navTargetPoint() == null || command.navTargetPoint().isBlank()) {
                 throw SchedulerHttpException.badRequest("nav_target_point is required");
             }
             requireMapForDispatch();
-            validateEarliestStartTime(earliestStartTime);
-            return createDispatchRecord(TaskCategories.GO_TO_PLACE, taskflowId, taskId, taskTemplateCode, robotCode,
-                    null, navTargetPoint, parameters, robotGroup, null);
+            validateEarliestStartTime(command.earliestStartTime());
+            return createDispatchRecord(new DispatchAdmission(TaskCategories.GO_TO_PLACE, command.taskflowId(),
+                    command.taskId(), command.taskTemplateCode(), command.robotCode(), null,
+                    command.navTargetPoint(), command.parameters(), command.robotGroup(), null));
         }
     }
 
@@ -221,12 +238,9 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     }
 
     @Override
-    public Map<String, Object> dispatchTask(String taskflowId, String taskId, String robotCode, String fleetName,
-                                            String robotGroup, String taskTemplateId, String taskTemplateCode,
-                                            String taskTemplateType, String navStartPoint, String navEndPoint,
-                                            String endAction, String earliestStartTime,
-                                            Map<String, Object> parameters) {
+    public DispatchData dispatchTask(DispatchTaskCommand command) {
         try (var admissionBinding = mapManager.bindTask()) {
+            String taskTemplateType = command.taskTemplateType();
             if (taskTemplateType == null || taskTemplateType.isBlank()) {
                 throw SchedulerHttpException.badRequest("task_template_type is required");
             }
@@ -235,23 +249,24 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
                         "task_template_type '" + taskTemplateType + "' is no longer supported; use 'swap_battery'");
             }
             requireMapForDispatch();
-            validateEndAction(endAction);
-            validateEarliestStartTime(earliestStartTime);
-            validateFleetGroupConsistency(fleetName, robotGroup);
+            validateEndAction(command.endAction());
+            validateEarliestStartTime(command.earliestStartTime());
+            validateFleetGroupConsistency(command.fleetName(), command.robotGroup());
             String category = TaskCategories.normalize(taskTemplateType);
             if (TaskCategories.RETURN_HOME.equals(category)) {
-                validateReturnHome(robotCode, navEndPoint, parameters);
+                validateReturnHome(command.robotCode(), command.navEndPoint(), command.parameters());
             }
             // 目标点类型约束（受理即拒，不入队）：质检→作业点，充电→充电位
-            validateTargetPointType(category, navStartPoint, navEndPoint, parameters);
-            return createDispatchRecord(category, taskflowId, taskId, taskTemplateCode, robotCode,
-                    navStartPoint, navEndPoint, parameters, robotGroup, fleetName);
+            validateTargetPointType(category, command.navStartPoint(), command.navEndPoint(), command.parameters());
+            return createDispatchRecord(new DispatchAdmission(category, command.taskflowId(), command.taskId(),
+                    command.taskTemplateCode(), command.robotCode(), command.navStartPoint(), command.navEndPoint(),
+                    command.parameters(), command.robotGroup(), command.fleetName()));
         }
     }
 
     @Override
-    public Map<String, Object> stopTask(String taskId, String rmfTaskId, String robotCode, String reason) {
-        Optional<TaskRecord> record = locateRecord(taskId, rmfTaskId, robotCode);
+    public StopTaskData stopTask(StopTaskCommand command) {
+        Optional<TaskRecord> record = locateRecord(command.taskId(), command.rmfTaskId(), command.robotCode());
         if (record.isEmpty()) {
             throw SchedulerHttpException.notFound("task status record not found");
         }
@@ -270,7 +285,7 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
         if (cancelRequest == null) {
             cancelRequest = new LinkedHashMap<>();
             cancelRequest.put("stop_request_id", UUID.randomUUID().toString());
-            cancelRequest.put("reason", reason);
+            cancelRequest.put("reason", command.reason());
             cancelRequest.put("requested_at", System.currentTimeMillis());
             if (!taskRecordRepository.requestCancel(taskRecord.getId(), cancelRequest,
                     DispatchStatus.CANCEL_REQUESTED)) {
@@ -287,57 +302,58 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             // 内核态丢失（重启孤儿）→ 止损取消。robot_code 回退：自动分配任务受理时未指定，
             // 记录字段可能为空，取请求参数兜底（孤儿取消发 stop 依赖它）
             String effectiveRobot = taskRecord.getRobotCode() != null && !taskRecord.getRobotCode().isBlank()
-                    ? taskRecord.getRobotCode() : robotCode;
-            executionEngine.cancel(taskRecord.getRmfTaskId(), taskRecord, effectiveRobot, reason);
+                    ? taskRecord.getRobotCode() : command.robotCode();
+            executionEngine.cancel(taskRecord.getRmfTaskId(), taskRecord, effectiveRobot, command.reason());
         }
         return buildStopResponse(taskRecord);
     }
 
     @Override
-    public Map<String, Object> listTasks(String robotCode, boolean executionFinal, String status,
-                                         int limit, boolean verbose) {
-        if (limit <= 0) {
+    public TaskListData listTasks(ListTasksQuery query) {
+        if (query.limit() <= 0) {
             throw SchedulerHttpException.badRequest("limit must be a positive integer");
         }
-        int effectiveLimit = Math.min(limit, SchedulerConstants.MAX_RMF_TASK_LIST_LIMIT);
-        List<Map<String, Object>> tasks = new ArrayList<>();
+        int effectiveLimit = Math.min(query.limit(), SchedulerConstants.MAX_RMF_TASK_LIST_LIMIT);
+        List<TaskListData.TaskListItem> tasks = new ArrayList<>();
         for (TaskStateEvent event : taskStateMirror.list()) {
             TaskStatus resolved = resolveMirrorStatus(event);
-            if (!executionFinal && resolved.isTerminal()) {
+            if (!query.executionFinal() && resolved.isTerminal()) {
                 continue;
             }
-            if (status != null && !status.isBlank() && !status.equals(resolved.wireName())) {
+            if (query.status() != null && !query.status().isBlank() && !query.status().equals(resolved.wireName())) {
                 continue;
             }
-            if (robotCode != null && !robotCode.isBlank()
-                    && !robotCode.equals(event.assignedRobotName())) {
+            if (query.robotCode() != null && !query.robotCode().isBlank()
+                    && !query.robotCode().equals(event.assignedRobotName())) {
                 continue;
             }
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("rmf_task_id", event.taskId());
+            TaskListData.TaskListItem row = new TaskListData.TaskListItem();
+            row.setRmfTaskId(event.taskId());
             TaskRecord record = taskRecordRepository.findByRmfTaskId(event.taskId()).orElse(null);
-            row.put("business_task_id", record == null ? event.taskId() : record.getBusinessTaskId());
-            row.put("robot_code", event.assignedRobotName());
-            row.put("category", event.category());
-            row.put("task_status", resolved.wireName());
-            row.put("execution_final", resolved.isTerminal());
-            row.put("message", resolveTaskMessage(event, resolved));
-            row.put("updated_at", event.emittedAtMillis());
-            if (verbose) {
-                row.put("raw", Map.of("task_state", toTaskStateJson(event)));
+            row.setBusinessTaskId(record == null ? event.taskId() : record.getBusinessTaskId());
+            row.setRobotCode(event.assignedRobotName());
+            row.setCategory(event.category());
+            row.setTaskStatus(resolved.wireName());
+            row.setExecutionFinal(resolved.isTerminal());
+            row.setMessage(resolveTaskMessage(event, resolved));
+            row.setUpdatedAt(event.emittedAtMillis());
+            if (query.verbose()) {
+                TaskListData.Raw raw = new TaskListData.Raw();
+                raw.setTaskState(toTaskStateJson(event));
+                row.setRaw(raw);
             }
             tasks.add(row);
         }
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("tasks", tasks.size() > effectiveLimit ? tasks.subList(0, effectiveLimit) : tasks);
-        data.put("count", Math.min(tasks.size(), effectiveLimit));
-        data.put("total", tasks.size());
-        data.put("execution_final_included", executionFinal);
+        TaskListData data = new TaskListData();
+        data.setTasks(tasks.size() > effectiveLimit ? tasks.subList(0, effectiveLimit) : tasks);
+        data.setCount(Math.min(tasks.size(), effectiveLimit));
+        data.setTotal(tasks.size());
+        data.setExecutionFinalIncluded(query.executionFinal());
         return data;
     }
 
     @Override
-    public Map<String, Object> queryTaskStatus(String taskId) {
+    public TaskStatusData queryTaskStatus(String taskId) {
         if (taskId == null || taskId.isBlank()) {
             throw SchedulerHttpException.badRequest("task_id is required");
         }
@@ -347,7 +363,7 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     }
 
     @Override
-    public Map<String, Object> queryTaskStatusByRequestId(String schedulerRequestId) {
+    public TaskStatusData queryTaskStatusByRequestId(String schedulerRequestId) {
         if (schedulerRequestId == null || schedulerRequestId.isBlank()) {
             throw SchedulerHttpException.badRequest("scheduler_request_id is required");
         }
@@ -358,44 +374,42 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     }
 
     @Override
-    public Map<String, Object> preSwitchCheck(String sceneCode, String fleetName) {
+    public PreSwitchCheckData preSwitchCheck(String sceneCode, String fleetName) {
         List<RobotSnapshot> robots = fleetStateMirror.listByFleet(fleetName);
-        Map<String, Object> data = new LinkedHashMap<>();
+        PreSwitchCheckData data = new PreSwitchCheckData();
+        data.setSceneCode(sceneCode);
+        data.setRequestedSceneCode(sceneCode);
+        data.setFleetName(fleetName);
+        data.setCheckedAt(System.currentTimeMillis());
+        data.setWarnings(List.of());
         if (robots.isEmpty()) {
             // 旧栈语义：看不到 fleet_states 时 unknown 且 allowed=true
-            data.put("allowed", true);
-            data.put("check_result", "unknown");
-            data.put("reasons", List.of());
-            data.put("warnings", List.of());
-            data.put("scene_code", sceneCode);
-            data.put("requested_scene_code", sceneCode);
-            data.put("fleet_name", fleetName);
-            data.put("robots", emptyRobotSummary());
-            data.put("tasks", emptyTaskSummary());
-            data.put("checked_at", System.currentTimeMillis());
+            data.setAllowed(true);
+            data.setCheckResult("unknown");
+            data.setReasons(List.of());
+            data.setRobots(emptyRobotSummary());
+            data.setTasks(emptyTaskSummary());
             return data;
         }
-        List<Map<String, Object>> busyRobots = new ArrayList<>();
+        List<PreSwitchCheckData.BusyRobot> busyRobots = new ArrayList<>();
         int busy = 0;
         int idle = 0;
         int stale = 0;
-        long latestUpdate = 0;
         for (RobotSnapshot robot : robots) {
             boolean staleRobot = !fleetStateMirror.isOnline(robot);
             if (staleRobot) {
                 stale++;
             }
-            latestUpdate = Math.max(latestUpdate, robot.getUpdatedAtMillis());
             if ("running".equals(robot.getMode())) {
                 busy++;
                 if (busyRobots.size() < SchedulerConstants.PRE_SWITCH_CHECK_MAX_DETAIL_ITEMS) {
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    row.put("robot_code", robot.getRobotCode());
-                    row.put("fleet_name", robot.getFleetName());
-                    row.put("mode", robot.getMode());
-                    row.put("current_point", robot.getTargetPoint());
-                    row.put("stale", staleRobot);
-                    row.put("updated_at", robot.getUpdatedAtMillis());
+                    PreSwitchCheckData.BusyRobot row = new PreSwitchCheckData.BusyRobot();
+                    row.setRobotCode(robot.getRobotCode());
+                    row.setFleetName(robot.getFleetName());
+                    row.setMode(robot.getMode());
+                    row.setCurrentPoint(robot.getTargetPoint());
+                    row.setStale(staleRobot);
+                    row.setUpdatedAt(robot.getUpdatedAtMillis());
                     busyRobots.add(row);
                 }
             } else if ("idle".equals(robot.getMode()) || "waiting".equals(robot.getMode())
@@ -403,7 +417,7 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
                 idle++;
             }
         }
-        List<Map<String, Object>> pendingTasks = new ArrayList<>();
+        List<PreSwitchCheckData.PendingTask> pendingTasks = new ArrayList<>();
         int queued = 0;
         int running = 0;
         int other = 0;
@@ -423,13 +437,13 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             if (pendingTasks.size() >= SchedulerConstants.PRE_SWITCH_CHECK_MAX_DETAIL_ITEMS) {
                 truncated = true;
             } else {
-                Map<String, Object> row = new LinkedHashMap<>();
-                row.put("task_id", event.taskId());
-                row.put("rmf_task_id", event.taskId());
-                row.put("robot_code", event.assignedRobotName());
-                row.put("category", event.category());
-                row.put("task_status", status.wireName());
-                row.put("updated_at", event.emittedAtMillis());
+                PreSwitchCheckData.PendingTask row = new PreSwitchCheckData.PendingTask();
+                row.setTaskId(event.taskId());
+                row.setRmfTaskId(event.taskId());
+                row.setRobotCode(event.assignedRobotName());
+                row.setCategory(event.category());
+                row.setTaskStatus(status.wireName());
+                row.setUpdatedAt(event.emittedAtMillis());
                 pendingTasks.add(row);
             }
         }
@@ -445,34 +459,29 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
                 : busy > 0 ? "robots_running"
                 : pendingTotal > 0 ? "tasks_pending"
                 : "ready";
-        data.put("allowed", reasons.isEmpty());
-        data.put("check_result", checkResult);
-        data.put("reasons", reasons);
-        data.put("warnings", List.of());
-        data.put("scene_code", sceneCode);
-        data.put("requested_scene_code", sceneCode);
-        data.put("fleet_name", fleetName);
-        Map<String, Object> robotSummary = new LinkedHashMap<>();
-        robotSummary.put("total", robots.size());
-        robotSummary.put("busy", busy);
-        robotSummary.put("idle", idle);
-        robotSummary.put("stale", stale);
-        robotSummary.put("busy_robots", busyRobots);
-        data.put("robots", robotSummary);
-        Map<String, Object> taskSummary = new LinkedHashMap<>();
-        taskSummary.put("pending", queued);
-        taskSummary.put("queued", queued);
-        taskSummary.put("running", running);
-        taskSummary.put("other", other);
-        taskSummary.put("truncated", truncated);
-        taskSummary.put("pending_tasks", pendingTasks);
-        data.put("tasks", taskSummary);
-        data.put("checked_at", System.currentTimeMillis());
+        data.setAllowed(reasons.isEmpty());
+        data.setCheckResult(checkResult);
+        data.setReasons(reasons);
+        PreSwitchCheckData.RobotSummary robotSummary = new PreSwitchCheckData.RobotSummary();
+        robotSummary.setTotal(robots.size());
+        robotSummary.setBusy(busy);
+        robotSummary.setIdle(idle);
+        robotSummary.setStale(stale);
+        robotSummary.setBusyRobots(busyRobots);
+        data.setRobots(robotSummary);
+        PreSwitchCheckData.TaskSummary taskSummary = new PreSwitchCheckData.TaskSummary();
+        taskSummary.setPending(queued);
+        taskSummary.setQueued(queued);
+        taskSummary.setRunning(running);
+        taskSummary.setOther(other);
+        taskSummary.setTruncated(truncated);
+        taskSummary.setPendingTasks(pendingTasks);
+        data.setTasks(taskSummary);
         return data;
     }
 
     @Override
-    public Map<String, Object> assignCharger(String robotCode, List<String> chargerWaypointList, String resourceType) {
+    public ChargerAssignData assignCharger(String robotCode, List<String> chargerWaypointList, String resourceType) {
         if (robotCode == null || robotCode.isBlank()) {
             throw SchedulerHttpException.badRequest("robot_code is required");
         }
@@ -483,110 +492,111 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
                     : "no candidate charger is available";
             throw SchedulerHttpException.conflict(detail);
         }
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("charger_waypoint", allocated.get().getRmfWaypoint());
+        ChargerAssignData data = new ChargerAssignData();
+        data.setChargerWaypoint(allocated.get().getRmfWaypoint());
         return data;
     }
 
     @Override
-    public Map<String, Object> releaseCharger(String robotCode, String chargerWaypoint, String resourceType) {
+    public void releaseCharger(String robotCode, String chargerWaypoint, String resourceType) {
         boolean hasTarget = (robotCode != null && !robotCode.isBlank())
                 || (chargerWaypoint != null && !chargerWaypoint.isBlank());
         if (!hasTarget) {
             throw SchedulerHttpException.badRequest("robot_code or charger_waypoint is required");
         }
         chargerPool.release(robotCode, chargerWaypoint, resourceType);
-        return null;
     }
 
     @Override
-    public Map<String, Object> robotResources(String robotCode) {
+    public RobotResourcesData robotResources(String robotCode) {
         // 旧栈语义：资源记录恒空，保持 {}
-        return Map.of();
+        return new RobotResourcesData();
     }
 
     @Override
-    public Map<String, Object> releaseResources(String robotCode) {
+    public void releaseResources(String robotCode) {
         if (robotCode == null || robotCode.isBlank()) {
             throw SchedulerHttpException.badRequest("robot_code is required");
         }
         chargerPool.release(robotCode, null, null);
-        return null;
     }
 
     @Override
-    public Map<String, Object> sceneResourceStatus() {
+    public SceneResourceStatusData sceneResourceStatus() {
         // 数据源为单 json 地图元数据（MapManager）；对外字段结构保持旧契约
-        Map<String, Object> data = new LinkedHashMap<>();
+        SceneResourceStatusData data = new SceneResourceStatusData();
+        fillSceneStatus(data);
+        return data;
+    }
+
+    private void fillSceneStatus(SceneResourceStatusData data) {
         if (mapManager.isLoaded()) {
             var metadata = mapManager.activeMetadata().orElseThrow();
-            data.put("configured", true);
-            data.put("scene_code", metadata.getMapName());
-            data.put("bundle_version", metadata.getVersionInfo().getVersion());
-            data.put("status", "active");
-            data.put("source", "map_json");
-            data.put("loaded_at", mapManager.loadedAt() == null ? null
+            data.setConfigured(true);
+            data.setSceneCode(metadata.getMapName());
+            data.setBundleVersion(metadata.getVersionInfo().getVersion());
+            data.setStatus("active");
+            data.setSource("map_json");
+            data.setLoadedAt(mapManager.loadedAt() == null ? null
                     : mapManager.loadedAt().toEpochMilli());
-            data.put("resource_types", List.of("map_metadata"));
-            data.put("rmf_levels", mapManager.activeGraph()
+            data.setResourceTypes(List.of("map_metadata"));
+            data.setRmfLevels(mapManager.activeGraph()
                     .map(graph -> graph.floorIds()).orElse(List.of()));
         } else {
-            data.put("configured", false);
-            data.put("scene_code", null);
-            data.put("bundle_version", null);
-            data.put("status", "not_loaded");
-            data.put("source", null);
-            data.put("loaded_at", null);
-            data.put("resource_types", List.of());
-            data.put("rmf_levels", List.of());
+            data.setConfigured(false);
+            data.setStatus("not_loaded");
+            data.setResourceTypes(List.of());
+            data.setRmfLevels(List.of());
         }
-        data.put("last_error", null);
-        return data;
+        data.setLastError(null);
     }
 
     @Override
-    public Map<String, Object> reloadSceneResources(List<String> resourceTypes, boolean applyRuntime) {
+    public SceneReloadData reloadSceneResources(List<String> resourceTypes, boolean applyRuntime) {
         // 旧栈固定 skipped 响应（scene resource reload 已临时禁用），保持字段一模一样
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("status", "skipped");
-        data.put("action", "reload");
-        data.put("resource_update_enabled", false);
-        data.put("message",
+        SceneReloadData.RuntimeReload runtimeReload = new SceneReloadData.RuntimeReload();
+        runtimeReload.setComponent("runtime_consumers");
+        runtimeReload.setSuccess(true);
+        runtimeReload.setAction("skipped");
+        runtimeReload.setMessage("resource update disabled");
+        SceneReloadData data = new SceneReloadData();
+        data.setStatus("skipped");
+        data.setAction("reload");
+        data.setResourceUpdateEnabled(false);
+        data.setMessage(
                 "scene resource reload/sync is temporarily disabled; using existing local current scene resources");
-        data.put("scene_code", null);
-        data.put("requested_bundle_version", null);
-        data.put("resource_types", resourceTypes == null ? List.of() : resourceTypes);
-        data.put("changed_types", List.of());
-        data.put("restart_required", List.of());
-        data.put("restart_targets", List.of());
-        data.put("restart_executed", false);
-        data.put("runtime_reload", List.of(Map.of(
-                "component", "runtime_consumers",
-                "success", true,
-                "action", "skipped",
-                "message", "resource update disabled")));
+        data.setResourceTypes(resourceTypes == null ? List.of() : resourceTypes);
+        data.setChangedTypes(List.of());
+        data.setRestartRequired(List.of());
+        data.setRestartTargets(List.of());
+        data.setRestartExecuted(false);
+        data.setRuntimeReload(List.of(runtimeReload));
         return data;
     }
 
     @Override
-    public Map<String, Object> resourcesStatus() {
-        Map<String, Object> data = new LinkedHashMap<>(sceneResourceStatus());
-        data.put("local_path", null);
+    public ResourcesStatusData resourcesStatus() {
+        ResourcesStatusData data = new ResourcesStatusData();
+        fillSceneStatus(data);
+        data.setLocalPath(null);
         return data;
     }
 
     @Override
-    public Map<String, Object> runtimeSnapshot(String sceneCode, String fleetName, String rmfLevel, int taskLimit) {
-        int effectiveLimit = Math.max(1, Math.min(taskLimit, SchedulerConstants.MAX_RUNTIME_TASK_LIST_LIMIT));
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("generated_at", System.currentTimeMillis());
-        data.put("scene", sceneResourceStatus());
+    public RuntimeSnapshotData runtimeSnapshot(RuntimeSnapshotQuery query) {
+        String sceneCode = query.sceneCode();
+        String fleetName = query.fleetName();
+        String rmfLevel = query.rmfLevel();
+        int effectiveLimit = Math.max(1, Math.min(query.taskLimit(), SchedulerConstants.MAX_RUNTIME_TASK_LIST_LIMIT));
+        RuntimeSnapshotData data = new RuntimeSnapshotData();
+        data.setGeneratedAt(System.currentTimeMillis());
+        data.setScene(sceneResourceStatus());
 
         List<RobotSnapshot> robots = fleetStateMirror.listByFleet(fleetName).stream()
                 .filter(robot -> rmfLevel == null || rmfLevel.isBlank() || rmfLevel.equals(robot.getMap()))
                 .toList();
 
-        Map<String, List<TaskStateEvent>> activeTasksByRobot = new LinkedHashMap<>();
+        Map<String, List<TaskStateEvent>> activeTasksByRobot = new HashMap<>();
         List<TaskStateEvent> activeTasks = new ArrayList<>();
         for (TaskStateEvent event : taskStateMirror.list()) {
             TaskStatus status = resolveMirrorStatus(event);
@@ -599,94 +609,92 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             }
         }
 
-        List<Map<String, Object>> robotRows = new ArrayList<>();
-        Map<String, Map<String, Object>> fleetAggregates = new LinkedHashMap<>();
+        List<RuntimeSnapshotData.RobotItem> robotRows = new ArrayList<>();
+        Map<String, RuntimeSnapshotData.FleetAggregate> fleetAggregates = new LinkedHashMap<>();
         for (RobotSnapshot robot : robots) {
             boolean online = fleetStateMirror.isOnline(robot);
             // 引擎视角的可派发判定（含地图一致性/离图/移动检测）且必须在线
             boolean dispatchable = online && robot.isDispatchable();
             TaskStateEvent currentTask = activeTasksByRobot.getOrDefault(robot.getRobotCode(), List.of())
                     .stream().findFirst().orElse(null);
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("robot_code", robot.getRobotCode());
-            row.put("robot_name", robot.getRobotName());
-            row.put("fleet_name", robot.getFleetName());
-            row.put("scene_code", sceneCode);
-            row.put("rmf_level", robot.getMap());
-            row.put("slam_map_code", robot.getSlamMapCode());
-            row.put("online_status", online ? "online" : "offline");
-            row.put("mode", robot.getMode());
-            row.put("dispatchable", dispatchable);
+            RuntimeSnapshotData.RobotItem row = new RuntimeSnapshotData.RobotItem();
+            row.setRobotCode(robot.getRobotCode());
+            row.setRobotName(robot.getRobotName());
+            row.setFleetName(robot.getFleetName());
+            row.setSceneCode(sceneCode);
+            row.setRmfLevel(robot.getMap());
+            row.setSlamMapCode(robot.getSlamMapCode());
+            row.setOnlineStatus(online ? "online" : "offline");
+            row.setMode(robot.getMode());
+            row.setDispatchable(dispatchable);
             // 不可派原因直出（null=可派）：使用权占用/停止确认/地图不一致/离图——排障不再靠猜
-            row.put("dispatch_blocked_reason", dispatchable ? null
+            row.setDispatchBlockedReason(dispatchable ? null
                     : online ? robot.getDispatchBlockedReason() : "机器人离线");
-            row.put("owned_by_taskflow", robot.getOwnedByTaskflow());
-            row.put("owned_since_ms", robot.getOwnedSinceMillis());
-            row.put("decommissioned", Boolean.TRUE.equals(robot.getDecommissioned()));
-            row.put("battery", robot.getBattery() == null ? null
+            row.setOwnedByTaskflow(robot.getOwnedByTaskflow());
+            row.setOwnedSinceMs(robot.getOwnedSinceMillis());
+            row.setDecommissioned(Boolean.TRUE.equals(robot.getDecommissioned()));
+            row.setBattery(robot.getBattery() == null ? null
                     : Math.round(robot.getBattery() * 10.0) / 10.0);
-            row.put("home_point", robot.getHomeWaypoint());
-            row.put("current_point", robot.getMap());
-            row.put("target_point", robot.getTargetPoint());
-            row.put("current_map", robot.getMap());
-            row.put("pose", robot.getX() == 0 && robot.getY() == 0 && robot.getYaw() == 0 && robot.getMap() == null
-                    ? null
-                    : Map.of("x", robot.getX(), "y", robot.getY(), "yaw", robot.getYaw(),
-                            "level_name", robot.getMap() == null ? "" : robot.getMap(), "index", 0));
-            row.put("compatible_chargers", robot.getCompatibleChargers());
-            row.put("assigned_charger_id", null);
-            row.put("assigned_charger_waypoint", null);
-            row.put("current_task_id", currentTask == null ? null : currentTask.taskId());
-            row.put("scheduler_request_id", null);
-            row.put("rmf_task_id", currentTask == null ? null : currentTask.taskId());
-            row.put("task_status", currentTask == null ? null
+            row.setHomePoint(robot.getHomeWaypoint());
+            row.setCurrentPoint(robot.getMap());
+            row.setTargetPoint(robot.getTargetPoint());
+            row.setCurrentMap(robot.getMap());
+            if (robot.getX() == 0 && robot.getY() == 0 && robot.getYaw() == 0 && robot.getMap() == null) {
+                row.setPose(null);
+            } else {
+                RuntimeSnapshotData.Pose pose = new RuntimeSnapshotData.Pose();
+                pose.setX(robot.getX());
+                pose.setY(robot.getY());
+                pose.setYaw(robot.getYaw());
+                pose.setLevelName(robot.getMap() == null ? "" : robot.getMap());
+                pose.setIndex(0);
+                row.setPose(pose);
+            }
+            row.setCompatibleChargers(robot.getCompatibleChargers());
+            row.setCurrentTaskId(currentTask == null ? null : currentTask.taskId());
+            row.setRmfTaskId(currentTask == null ? null : currentTask.taskId());
+            row.setTaskStatus(currentTask == null ? null
                     : resolveMirrorStatus(currentTask).wireName());
-            row.put("updated_at", robot.getUpdatedAtMillis());
+            row.setUpdatedAt(robot.getUpdatedAtMillis());
             robotRows.add(row);
 
-            Map<String, Object> fleet = fleetAggregates.computeIfAbsent(
+            RuntimeSnapshotData.FleetAggregate fleet = fleetAggregates.computeIfAbsent(
                     robot.getFleetName() == null ? SchedulerConstants.DEFAULT_FLEET_NAME : robot.getFleetName(),
                     k -> newFleetAggregate(k, sceneCode));
-            fleet.put("robot_total", (Integer) fleet.get("robot_total") + 1);
+            fleet.setRobotTotal(fleet.getRobotTotal() + 1);
             if (online) {
-                fleet.put("online_count", (Integer) fleet.get("online_count") + 1);
+                fleet.setOnlineCount(fleet.getOnlineCount() + 1);
             }
             if (dispatchable) {
-                fleet.put("available_count", (Integer) fleet.get("available_count") + 1);
+                fleet.setAvailableCount(fleet.getAvailableCount() + 1);
             }
             incrementModeCount(fleet, robot.getMode());
-            fleet.put("last_heartbeat", Math.max(
-                    (Long) fleet.get("last_heartbeat"), robot.getUpdatedAtMillis()));
+            fleet.setLastHeartbeat(Math.max(fleet.getLastHeartbeat(), robot.getUpdatedAtMillis()));
         }
         for (TaskStateEvent event : activeTasks) {
             String fleetKey = event.assignedFleet() == null ? SchedulerConstants.DEFAULT_FLEET_NAME
                     : event.assignedFleet();
-            Map<String, Object> fleet = fleetAggregates.get(fleetKey);
+            RuntimeSnapshotData.FleetAggregate fleet = fleetAggregates.get(fleetKey);
             if (fleet != null) {
-                fleet.put("queued_task_count", (Integer) fleet.get("queued_task_count") + 1);
+                fleet.setQueuedTaskCount(fleet.getQueuedTaskCount() + 1);
                 if (TaskStatus.RUNNING.equals(resolveMirrorStatus(event))) {
-                    fleet.put("running_task_count", (Integer) fleet.get("running_task_count") + 1);
+                    fleet.setRunningTaskCount(fleet.getRunningTaskCount() + 1);
                 }
             }
         }
 
-        List<Map<String, Object>> taskRows = new ArrayList<>();
+        List<RuntimeSnapshotData.TaskItem> taskRows = new ArrayList<>();
         for (TaskStateEvent event : activeTasks) {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("task_id", event.taskId());
-            row.put("scheduler_request_id", event.schedulerRequestId());
-            row.put("rmf_task_id", event.taskId());
-            row.put("fleet_name", event.assignedFleet());
-            row.put("robot_code", event.assignedRobotName());
-            row.put("category", event.category());
-            row.put("task_status", resolveMirrorStatus(event).wireName());
-            row.put("start_point", null);
-            row.put("target_point", null);
-            row.put("end_point", null);
-            row.put("rmf_level", null);
-            row.put("error_message", null);
-            row.put("created_at", event.emittedAtMillis());
-            row.put("updated_at", event.emittedAtMillis());
+            RuntimeSnapshotData.TaskItem row = new RuntimeSnapshotData.TaskItem();
+            row.setTaskId(event.taskId());
+            row.setSchedulerRequestId(event.schedulerRequestId());
+            row.setRmfTaskId(event.taskId());
+            row.setFleetName(event.assignedFleet());
+            row.setRobotCode(event.assignedRobotName());
+            row.setCategory(event.category());
+            row.setTaskStatus(resolveMirrorStatus(event).wireName());
+            row.setCreatedAt(event.emittedAtMillis());
+            row.setUpdatedAt(event.emittedAtMillis());
             taskRows.add(row);
         }
 
@@ -694,7 +702,7 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
         int chargerAvailable = 0;
         int chargerOccupied = 0;
         int chargerError = 0;
-        List<Map<String, Object>> chargerItems = new ArrayList<>();
+        List<RuntimeSnapshotData.ChargerItem> chargerItems = new ArrayList<>();
         for (ChargerInfo charger : chargers) {
             if (charger.getStatus() == 0) {
                 chargerAvailable++;
@@ -703,107 +711,79 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             } else {
                 chargerError++;
             }
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("charger_id", charger.getChargerId());
-            item.put("charger_name", charger.getName());
-            item.put("resource_type", charger.getResourceType());
-            item.put("connector_type", charger.getConnectorType());
-            item.put("fleet_name", charger.getFleetName());
-            item.put("compatible_fleets", charger.getCompatibleFleets());
-            item.put("scene_code", charger.getSceneCode());
-            item.put("rmf_level", charger.getRmfLevel());
-            item.put("map_code", charger.getMapCode());
-            item.put("waypoint", charger.getRmfWaypoint());
-            item.put("rmf_waypoint", charger.getRmfWaypoint());
-            item.put("point_code", charger.getPointCode());
-            item.put("status", charger.getStatus());
-            item.put("occupied_by", charger.getOccupiedBy());
-            item.put("reserved_by", charger.getReservedBy());
-            item.put("updated_at", charger.getUpdatedAtMillis());
+            RuntimeSnapshotData.ChargerItem item = new RuntimeSnapshotData.ChargerItem();
+            item.setChargerId(charger.getChargerId());
+            item.setChargerName(charger.getName());
+            item.setResourceType(charger.getResourceType());
+            item.setConnectorType(charger.getConnectorType());
+            item.setFleetName(charger.getFleetName());
+            item.setCompatibleFleets(charger.getCompatibleFleets());
+            item.setSceneCode(charger.getSceneCode());
+            item.setRmfLevel(charger.getRmfLevel());
+            item.setMapCode(charger.getMapCode());
+            item.setWaypoint(charger.getRmfWaypoint());
+            item.setRmfWaypoint(charger.getRmfWaypoint());
+            item.setPointCode(charger.getPointCode());
+            item.setStatus(charger.getStatus());
+            item.setOccupiedBy(charger.getOccupiedBy());
+            item.setReservedBy(charger.getReservedBy());
+            item.setUpdatedAt(charger.getUpdatedAtMillis());
             chargerItems.add(item);
         }
-        Map<String, Object> chargerSummary = new LinkedHashMap<>();
-        chargerSummary.put("total", chargers.size());
-        chargerSummary.put("available", chargerAvailable);
-        chargerSummary.put("occupied", chargerOccupied);
-        chargerSummary.put("error", chargerError);
-        chargerSummary.put("last_error", null);
-        chargerSummary.put("items", chargerItems);
+        RuntimeSnapshotData.ChargerSummary chargerSummary = new RuntimeSnapshotData.ChargerSummary();
+        chargerSummary.setTotal(chargers.size());
+        chargerSummary.setAvailable(chargerAvailable);
+        chargerSummary.setOccupied(chargerOccupied);
+        chargerSummary.setError(chargerError);
+        chargerSummary.setItems(chargerItems);
 
-        Map<String, Object> planning = new LinkedHashMap<>();
-        planning.put("robot_count", robots.size());
-        planning.put("available_robot_count", robots.stream().filter(fleetStateMirror::isDispatchable).count());
-        planning.put("request_count", 0);
-        planning.put("queued_request_count", 0);
-        planning.put("running_request_count", 0);
+        RuntimeSnapshotData.Planning planning = new RuntimeSnapshotData.Planning();
+        planning.setRobotCount(robots.size());
+        planning.setAvailableRobotCount(robots.stream().filter(fleetStateMirror::isDispatchable).count());
 
-        data.put("fleets", new ArrayList<>(fleetAggregates.values()));
-        data.put("robots", robotRows);
-        data.put("tasks", taskRows.size() > effectiveLimit
+        data.setFleets(new ArrayList<>(fleetAggregates.values()));
+        data.setRobots(robotRows);
+        data.setTasks(taskRows.size() > effectiveLimit
                 ? taskRows.subList(0, effectiveLimit) : taskRows);
-        data.put("task_total", taskRows.size());
-        data.put("task_list_limit", effectiveLimit);
-        data.put("planning", planning);
-        data.put("chargers", chargerSummary);
-        data.put("components", List.of(
-                Map.of("component", "scheduler-rest-api", "status", "ok", "message", "running"),
-                Map.of("component", "rmf-core", "status", "ok", "message", "builtin kernel"),
-                Map.of("component", "fleet-adapter", "status", "ok", "message", "builtin")));
+        data.setTaskTotal(taskRows.size());
+        data.setTaskListLimit(effectiveLimit);
+        data.setPlanning(planning);
+        data.setChargers(chargerSummary);
+        data.setComponents(List.of(
+                new RuntimeSnapshotData.Component("scheduler-rest-api", "ok", "running"),
+                new RuntimeSnapshotData.Component("rmf-core", "ok", "builtin kernel"),
+                new RuntimeSnapshotData.Component("fleet-adapter", "ok", "builtin")));
         return data;
     }
 
-    private Map<String, Object> newFleetAggregate(String fleetName, String sceneCode) {
-        Map<String, Object> fleet = new LinkedHashMap<>();
-        fleet.put("fleet_name", fleetName);
-        fleet.put("scene_code", sceneCode);
-        fleet.put("rmf_level", null);
-        fleet.put("bundle_version", null);
-        fleet.put("robot_total", 0);
-        fleet.put("online_count", 0);
-        fleet.put("available_count", 0);
-        fleet.put("idle_count", 0);
-        fleet.put("running_count", 0);
-        fleet.put("charging_count", 0);
-        fleet.put("error_count", 0);
-        fleet.put("queued_task_count", 0);
-        fleet.put("running_task_count", 0);
-        fleet.put("last_heartbeat", 0L);
-        fleet.put("adapter_status", "unknown");
-        fleet.put("rmf_core_status", "unknown");
+    private RuntimeSnapshotData.FleetAggregate newFleetAggregate(String fleetName, String sceneCode) {
+        RuntimeSnapshotData.FleetAggregate fleet = new RuntimeSnapshotData.FleetAggregate();
+        fleet.setFleetName(fleetName);
+        fleet.setSceneCode(sceneCode);
+        fleet.setAdapterStatus("unknown");
+        fleet.setRmfCoreStatus("unknown");
         return fleet;
     }
 
-    private void incrementModeCount(Map<String, Object> fleet, String mode) {
-        String key = switch (mode == null ? "unknown" : mode) {
-            case "idle" -> "idle_count";
-            case "running" -> "running_count";
-            case "charging" -> "charging_count";
-            case "error", "unknown" -> "error_count";
-            default -> null;
-        };
-        if (key != null) {
-            fleet.put(key, (Integer) fleet.get(key) + 1);
+    private void incrementModeCount(RuntimeSnapshotData.FleetAggregate fleet, String mode) {
+        switch (mode == null ? "unknown" : mode) {
+            case "idle" -> fleet.setIdleCount(fleet.getIdleCount() + 1);
+            case "running" -> fleet.setRunningCount(fleet.getRunningCount() + 1);
+            case "charging" -> fleet.setChargingCount(fleet.getChargingCount() + 1);
+            case "error", "unknown" -> fleet.setErrorCount(fleet.getErrorCount() + 1);
+            default -> { }
         }
     }
 
-    private Map<String, Object> emptyRobotSummary() {
-        Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("total", 0);
-        summary.put("busy", 0);
-        summary.put("idle", 0);
-        summary.put("stale", 0);
-        summary.put("busy_robots", List.of());
+    private PreSwitchCheckData.RobotSummary emptyRobotSummary() {
+        PreSwitchCheckData.RobotSummary summary = new PreSwitchCheckData.RobotSummary();
+        summary.setBusyRobots(List.of());
         return summary;
     }
 
-    private Map<String, Object> emptyTaskSummary() {
-        Map<String, Object> summary = new LinkedHashMap<>();
-        summary.put("pending", 0);
-        summary.put("queued", 0);
-        summary.put("running", 0);
-        summary.put("other", 0);
-        summary.put("truncated", false);
-        summary.put("pending_tasks", List.of());
+    private PreSwitchCheckData.TaskSummary emptyTaskSummary() {
+        PreSwitchCheckData.TaskSummary summary = new PreSwitchCheckData.TaskSummary();
+        summary.setPendingTasks(List.of());
         return summary;
     }
 
@@ -889,16 +869,25 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
         return null;
     }
 
-    private Map<String, Object> createDispatchRecord(String category, String taskflowId, String taskId,
-                                                     String taskTemplateCode, String robotCode,
-                                                     String navStartPoint, String navEndPoint,
-                                                     Map<String, Object> parameters,
-                                                     String robotGroup, String fleetName) {
+    /** 受理入参聚合（goto-place / dispatch_task 收敛后的统一受理上下文）。 */
+    private record DispatchAdmission(String category, String taskflowId, String taskId,
+                                      String taskTemplateCode, String robotCode,
+                                      String navStartPoint, String navEndPoint,
+                                      Map<String, Object> parameters,
+                                      String robotGroup, String fleetName) {
+    }
+
+    private DispatchData createDispatchRecord(DispatchAdmission admission) {
         synchronized (assignmentRegistry) {
+            String category = admission.category();
+            String taskflowId = admission.taskflowId();
+            String taskId = admission.taskId();
+            String robotCode = admission.robotCode();
+            Map<String, Object> parameters = admission.parameters();
             // 自动分配准入检查（fail-fast）：车队组一台机器人都没注册属配置问题，秒级不会自愈，
             // 直接拒绝并提示检查 RMS，避免 60s 排队傻等；有机器人但忙碌/离线不拦截（走排队语义）
             if (robotCode == null || robotCode.isBlank()) {
-                requireFleetRobots(fleetName, robotGroup);
+                requireFleetRobots(admission.fleetName(), admission.robotGroup());
             }
             long now = System.currentTimeMillis();
             TaskRecord record = new TaskRecord();
@@ -909,29 +898,29 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             record.setDispatchStatus(DispatchStatus.PUBLISHED);
             record.setMessage("任务已受理，正在等待调度方确认");
             // 原始请求报文镜像（对外契约字段名，任务列表"请求报文"列直接展示）
-            Map<String, Object> requestPayload = new java.util.LinkedHashMap<>();
+            Map<String, Object> requestPayload = new LinkedHashMap<>();
             requestPayload.put("task_id", taskId);
             if (taskflowId != null && !taskflowId.isBlank()) {
                 requestPayload.put("taskflow_id", taskflowId);
             }
-            if (taskTemplateCode != null && !taskTemplateCode.isBlank()) {
-                requestPayload.put("task_template_code", taskTemplateCode);
+            if (admission.taskTemplateCode() != null && !admission.taskTemplateCode().isBlank()) {
+                requestPayload.put("task_template_code", admission.taskTemplateCode());
             }
             requestPayload.put("task_template_type", category);
-            if (navStartPoint != null && !navStartPoint.isBlank()) {
-                requestPayload.put("nav_start_point", navStartPoint);
+            if (admission.navStartPoint() != null && !admission.navStartPoint().isBlank()) {
+                requestPayload.put("nav_start_point", admission.navStartPoint());
             }
-            if (navEndPoint != null && !navEndPoint.isBlank()) {
-                requestPayload.put("nav_end_point", navEndPoint);
+            if (admission.navEndPoint() != null && !admission.navEndPoint().isBlank()) {
+                requestPayload.put("nav_end_point", admission.navEndPoint());
             }
             if (robotCode != null && !robotCode.isBlank()) {
                 requestPayload.put("robot_code", robotCode);
             }
-            if (robotGroup != null && !robotGroup.isBlank()) {
-                requestPayload.put("robot_group", robotGroup);
+            if (admission.robotGroup() != null && !admission.robotGroup().isBlank()) {
+                requestPayload.put("robot_group", admission.robotGroup());
             }
-            if (fleetName != null && !fleetName.isBlank()) {
-                requestPayload.put("fleet_name", fleetName);
+            if (admission.fleetName() != null && !admission.fleetName().isBlank()) {
+                requestPayload.put("fleet_name", admission.fleetName());
             }
             if (parameters != null && !parameters.isEmpty()) {
                 requestPayload.put("parameters", parameters);
@@ -945,12 +934,14 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
                 if (!Objects.equals(existing.getPayload(), requestPayload)) {
                     throw SchedulerHttpException.conflict("task_id already exists with a different request");
                 }
-                Map<String, Object> replay = buildDispatchData(existing);
-                Map<String, Object> status = buildStatusResponse(existing);
-                for (String key : List.of("task_status", "dispatch_status", "rmf_response_received",
-                        "task_state_received", "execution_final", "message")) {
-                    if (status.containsKey(key)) replay.put(key, status.get(key));
-                }
+                DispatchData replay = buildDispatchData(existing);
+                TaskStatusData status = buildStatusResponse(existing);
+                replay.setTaskStatus(status.getTaskStatus());
+                replay.setDispatchStatus(status.getDispatchStatus());
+                replay.setRmfResponseReceived(status.isRmfResponseReceived());
+                replay.setTaskStateReceived(status.isTaskStateReceived());
+                replay.setExecutionFinal(status.isExecutionFinal());
+                replay.setMessage(status.getMessage());
                 return replay;
             }
             if (robotCode != null && !robotCode.isBlank()) {
@@ -958,8 +949,8 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             }
             // 任务受理即所有权心跳（业务流有活动 → 租约续期）
             assignmentRegistry.touch(taskflowId);
-            TaskGoal goal = buildGoal(category, taskId, taskTemplateCode, navStartPoint, navEndPoint, taskflowId,
-                    parameters, robotCode);
+            TaskGoal goal = buildGoal(admission.category(), taskId, admission.taskTemplateCode(),
+                    admission.navStartPoint(), admission.navEndPoint(), taskflowId, parameters, robotCode);
             record.setPayload(requestPayload);
             record.setCreatedAtMillis(now);
             record.setUpdatedAtMillis(now);
@@ -969,7 +960,7 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
                 if (robotCode != null && !robotCode.isBlank()) {
                     executionEngine.submit(record, robotCode, goal);
                 } else {
-                    executionEngine.submitForAutoAssign(record, goal, fleetName, robotGroup);
+                    executionEngine.submitForAutoAssign(record, goal, admission.fleetName(), admission.robotGroup());
                 }
             } catch (RuntimeException failure) {
                 // 落库后受理失败不能留下永久 published；保留失败记录供相同请求重试查询。
@@ -1099,25 +1090,6 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
         }
     }
 
-    /** 按点位 id/name 注入 destination 坐标对象（地图已加载且点位存在时）。 */
-    private void injectDestination(Map<String, Object> params, String waypointId) {
-        mapManager.activeGraph().ifPresent(graph ->
-                graph.waypointByIdOrName(mapManager.activeFloorId().orElse(null), waypointId)
-                        .ifPresent(waypoint -> params.put("destination", Map.of(
-                                "x", waypoint.getX(),
-                                "y", waypoint.getY(),
-                                "yaw", waypoint.getTheta()))));
-    }
-
-    private String buildInspectionLabel(Map<String, Object> params) {
-        String taskflowId = str(params.get("taskflow_id"));
-        String templateCode = str(params.get("task_template_code"));
-        if (taskflowId != null && templateCode != null) {
-            return taskflowId + "|" + templateCode;
-        }
-        return taskflowId != null ? taskflowId : templateCode;
-    }
-
     private Optional<TaskRecord> locateRecord(String taskId, String rmfTaskId, String robotCode) {
         if (taskId != null && !taskId.isBlank()) {
             return taskRecordRepository.findByBusinessTaskId(taskId);
@@ -1146,37 +1118,37 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     }
 
     /** dispatch data 结构（对齐 build_dispatch_task_data）。 */
-    private Map<String, Object> buildDispatchData(TaskRecord record) {
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("scheduler_request_id", record.getSchedulerRequestId());
-        data.put("business_task_id", record.getBusinessTaskId());
-        data.put("rmf_task_id", record.getRmfTaskId());
-        data.put("task_status", "queued");
-        data.put("dispatch_status", record.getDispatchStatus().wireName());
-        data.put("rmf_response_received", record.getDispatchStatus() != DispatchStatus.PUBLISHED);
-        data.put("task_state_received", false);
-        data.put("execution_final", false);
-        data.put("message", record.getMessage());
-        data.put("created_at", record.getCreatedAtMillis());
+    private DispatchData buildDispatchData(TaskRecord record) {
+        DispatchData data = new DispatchData();
+        data.setSchedulerRequestId(record.getSchedulerRequestId());
+        data.setBusinessTaskId(record.getBusinessTaskId());
+        data.setRmfTaskId(record.getRmfTaskId());
+        data.setTaskStatus("queued");
+        data.setDispatchStatus(record.getDispatchStatus().wireName());
+        data.setRmfResponseReceived(record.getDispatchStatus() != DispatchStatus.PUBLISHED);
+        data.setTaskStateReceived(false);
+        data.setExecutionFinal(false);
+        data.setMessage(record.getMessage());
+        data.setCreatedAt(record.getCreatedAtMillis());
         return data;
     }
 
-    private Map<String, Object> buildStatusResponse(TaskRecord record) {
+    private TaskStatusData buildStatusResponse(TaskRecord record) {
         // abandoned 记录（超龄放弃）在查询时呈现为终态 failed（旧栈：abandoned 行不再出现在活跃列表）
         if (record.isAbandoned()) {
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("task_id", record.getBusinessTaskId());
-            data.put("business_task_id", record.getBusinessTaskId());
-            data.put("scheduler_request_id", record.getSchedulerRequestId());
-            data.put("rmf_task_id", record.getRmfTaskId());
-            data.put("task_status", TaskStatus.FAILED.wireName());
-            data.put("dispatch_status", record.getDispatchStatus().wireName());
-            data.put("rmf_response_received", record.getDispatchStatus() != DispatchStatus.PUBLISHED);
-            data.put("task_state_received", false);
-            data.put("execution_final", true);
-            data.put("message", "任务长时间未收到调度确认，已放弃");
-            data.put("raw", Map.of());
-            data.put("updated_at", record.getUpdatedAtMillis());
+            TaskStatusData data = new TaskStatusData();
+            data.setTaskId(record.getBusinessTaskId());
+            data.setBusinessTaskId(record.getBusinessTaskId());
+            data.setSchedulerRequestId(record.getSchedulerRequestId());
+            data.setRmfTaskId(record.getRmfTaskId());
+            data.setTaskStatus(TaskStatus.FAILED.wireName());
+            data.setDispatchStatus(record.getDispatchStatus().wireName());
+            data.setRmfResponseReceived(record.getDispatchStatus() != DispatchStatus.PUBLISHED);
+            data.setTaskStateReceived(false);
+            data.setExecutionFinal(true);
+            data.setMessage("任务长时间未收到调度确认，已放弃");
+            data.setRaw(new TaskStatusData.RawStatusData());
+            data.setUpdatedAt(record.getUpdatedAtMillis());
             return data;
         }
         Optional<TaskStateEvent> state = record.getRmfTaskId() == null
@@ -1202,73 +1174,66 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
         } else {
             status = TaskStatus.QUEUED;
         }
-        boolean taskStateReceived = state.isPresent();
-        boolean executionFinal = status.isTerminal();
-        Map<String, Object> raw = new LinkedHashMap<>();
-        raw.put("task_state", state.map(this::toTaskStateJson).orElse(null));
-        raw.put("rmf_response", record.getResponse());
-        raw.put("cancel_response", null);
+        TaskStatusData.RawStatusData raw = new TaskStatusData.RawStatusData();
+        raw.setTaskState(state.map(this::toTaskStateJson).orElse(null));
+        raw.setRmfResponse(record.getResponse());
+        raw.setCancelResponse(null);
 
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("task_id", record.getBusinessTaskId());
-        data.put("business_task_id", record.getBusinessTaskId());
-        data.put("scheduler_request_id", record.getSchedulerRequestId());
-        data.put("rmf_task_id", record.getRmfTaskId());
-        data.put("robot_code", record.getRobotCode());
+        TaskStatusData data = new TaskStatusData();
+        data.setTaskId(record.getBusinessTaskId());
+        data.setBusinessTaskId(record.getBusinessTaskId());
+        data.setSchedulerRequestId(record.getSchedulerRequestId());
+        data.setRmfTaskId(record.getRmfTaskId());
+        data.setRobotCode(record.getRobotCode());
         // 分配透明化：自动分配任务的评分明细（ETA/电量惩罚/总分，最新事件 detail 携带）
         state.map(event -> event.detail() == null ? null : event.detail().get("assignment_trace"))
-                .ifPresent(trace -> data.put("assignment_trace", trace));
+                .ifPresent(trace -> data.setAssignmentTrace(trace));
         state.map(TaskStateEvent::message)
                 .filter(msg -> msg != null && msg.contains("自动分配给"))
-                .ifPresent(msg -> data.put("assignment_summary", msg));
-        data.put("task_status", status.wireName());
-        data.put("dispatch_status", record.getDispatchStatus().wireName());
-        data.put("rmf_response_received", record.getDispatchStatus() != DispatchStatus.PUBLISHED);
-        data.put("task_state_received", taskStateReceived);
-        data.put("execution_final", executionFinal);
-        data.put("message", message);
-        data.put("raw", raw);
-        data.put("updated_at", record.getUpdatedAtMillis());
+                .ifPresent(msg -> data.setAssignmentSummary(msg));
+        data.setTaskStatus(status.wireName());
+        data.setDispatchStatus(record.getDispatchStatus().wireName());
+        data.setRmfResponseReceived(record.getDispatchStatus() != DispatchStatus.PUBLISHED);
+        data.setTaskStateReceived(state.isPresent());
+        data.setExecutionFinal(status.isTerminal());
+        data.setMessage(message);
+        data.setRaw(raw);
+        data.setUpdatedAt(record.getUpdatedAtMillis());
         return data;
     }
 
-    private Map<String, Object> buildStopResponse(TaskRecord record) {
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("task_id", record.getBusinessTaskId());
-        data.put("robot_code", record.getRobotCode());
-        data.put("scheduler_request_id", record.getSchedulerRequestId());
-        data.put("rmf_task_id", record.getRmfTaskId());
-        data.put("stop_request_id", record.getCancelRequest() == null ? null
-                : record.getCancelRequest().get("stop_request_id"));
-        data.put("task_status", "cancel_requested");
-        data.put("dispatch_status", record.getDispatchStatus().wireName());
-        data.put("rmf_response_received", record.getDispatchStatus() != DispatchStatus.PUBLISHED);
-        data.put("task_state_received", false);
-        data.put("execution_final", false);
-        data.put("message", record.getMessage());
+    private StopTaskData buildStopResponse(TaskRecord record) {
+        StopTaskData data = new StopTaskData();
+        data.setTaskId(record.getBusinessTaskId());
+        data.setRobotCode(record.getRobotCode());
+        data.setSchedulerRequestId(record.getSchedulerRequestId());
+        data.setRmfTaskId(record.getRmfTaskId());
+        data.setStopRequestId(record.getCancelRequest() == null ? null
+                : str(record.getCancelRequest().get("stop_request_id")));
+        data.setTaskStatus("cancel_requested");
+        data.setDispatchStatus(record.getDispatchStatus().wireName());
+        data.setRmfResponseReceived(record.getDispatchStatus() != DispatchStatus.PUBLISHED);
+        data.setTaskStateReceived(false);
+        data.setExecutionFinal(false);
+        data.setMessage(record.getMessage());
         return data;
     }
 
-    private Map<String, Object> toTaskStateJson(TaskStateEvent event) {
-        Map<String, Object> json = new LinkedHashMap<>();
-        Map<String, Object> booking = new LinkedHashMap<>();
-        booking.put("id", event.taskId());
-        json.put("booking", booking);
-        json.put("status", event.status());
-        json.put("category", event.category());
+    private TaskStateData toTaskStateJson(TaskStateEvent event) {
+        TaskStateData json = new TaskStateData();
+        json.setBooking(new TaskStateData.BookingRef(event.taskId()));
+        json.setStatus(event.status());
+        json.setCategory(event.category());
         if (event.detail() != null && !event.detail().isEmpty()) {
-            json.put("detail", event.detail());
+            json.setDetail(event.detail());
         }
         if (event.cancellation() != null) {
-            json.put("cancellation", event.cancellation());
+            json.setCancellation(event.cancellation());
         }
         if (event.assignedRobotName() != null || event.assignedFleet() != null) {
-            Map<String, Object> assignedTo = new LinkedHashMap<>();
-            assignedTo.put("name", event.assignedRobotName());
-            assignedTo.put("group", event.assignedFleet());
-            json.put("assigned_to", assignedTo);
+            json.setAssignedTo(new TaskStateData.Assignee(event.assignedRobotName(), event.assignedFleet()));
         }
-        json.put("updated_at", event.emittedAtMillis());
+        json.setUpdatedAt(event.emittedAtMillis());
         return json;
     }
 

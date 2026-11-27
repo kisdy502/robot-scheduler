@@ -6,6 +6,11 @@ import com.zioneer.robotscheduler.common.scheduler.task.DispatchStatus;
 import com.zioneer.robotscheduler.common.scheduler.task.TaskCategories;
 import com.zioneer.robotscheduler.core.charger.ChargerInfo;
 import com.zioneer.robotscheduler.core.charger.InMemoryChargerPool;
+import com.zioneer.robotscheduler.core.dispatch.request.AssignTaskCommand;
+import com.zioneer.robotscheduler.core.dispatch.request.DispatchTaskCommand;
+import com.zioneer.robotscheduler.core.dispatch.request.GotoPlaceCommand;
+import com.zioneer.robotscheduler.core.dispatch.request.ListTasksQuery;
+import com.zioneer.robotscheduler.core.dispatch.request.StopTaskCommand;
 import com.zioneer.robotscheduler.core.event.SchedulerEventBus;
 import com.zioneer.robotscheduler.core.fleet.FleetStateMirror;
 import com.zioneer.robotscheduler.core.fleet.RobotSnapshot;
@@ -18,6 +23,7 @@ import com.zioneer.robotscheduler.core.task.TaskStateEvent;
 import com.zioneer.robotscheduler.core.task.TaskStateMirror;
 import com.zioneer.robotscheduler.core.task.TaskExecutionEngine;
 import com.zioneer.robotscheduler.core.testsupport.InMemoryTaskRecordRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,9 +42,20 @@ import static org.mockito.Mockito.when;
 
 /**
  * 调度门面行为测试（断言逐条转译自旧栈 test_rest_api.py 的对应场景）。
+ *
+ * <p>门面返回业务 bean，断言经 {@link #asMap} 序列化为 wire 键值后按键校验
+ * （同时验证 @JsonNaming 的 snake_case 契约）。</p>
  */
 @ExtendWith(MockitoExtension.class)
 class DefaultSchedulerFacadeTest {
+
+    private static final ObjectMapper WIRE = new ObjectMapper();
+
+    /** 门面响应 bean → wire 键值 Map（Jackson 序列化，与 HTTP 响应 JSON 同构）。 */
+    private static Map<String, Object> asMap(Object bean) {
+        return WIRE.convertValue(bean, new TypeReference<Map<String, Object>>() {
+        });
+    }
 
     @Mock
     private ApplicationEventPublisher publisher;
@@ -59,8 +76,10 @@ class DefaultSchedulerFacadeTest {
     // 网络重试复用同一业务任务 ID 时返回原请求，不能再次提交机器人移动。
     @Test
     void repeatedMoveRequest_reusesOriginalRequestAndSubmitsOnce() {
-        var first = facade.gotoPlace("1001", "2001", "R001", "W1", null, null, null, null, Map.of("idempotent", true));
-        var retry = facade.gotoPlace("1001", "2001", "R001", "W1", null, null, null, null, Map.of("idempotent", true));
+        var first = asMap(facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", "W1",
+                null, null, null, null, Map.of("idempotent", true))));
+        var retry = asMap(facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", "W1",
+                null, null, null, null, Map.of("idempotent", true))));
         assertThat(retry.get("scheduler_request_id")).isEqualTo(first.get("scheduler_request_id"));
         org.mockito.Mockito.verify(executionEngine, org.mockito.Mockito.times(1))
                 .submit(any(), org.mockito.ArgumentMatchers.eq("R001"), any());
@@ -69,9 +88,10 @@ class DefaultSchedulerFacadeTest {
     // 已有任务 ID 不能被换车或改目标复用，否则返回 409 且保留原记录。
     @Test
     void reusedTaskIdWithDifferentRequest_isConflict() {
-        facade.gotoPlace("1001", "2001", "R001", "W1", null, null, null, null, Map.of("idempotent", true));
-        assertThatThrownBy(() -> facade.gotoPlace("1001", "2001", "R002", "W1",
-                null, null, null, null, Map.of("idempotent", true)))
+        facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", "W1",
+                null, null, null, null, Map.of("idempotent", true)));
+        assertThatThrownBy(() -> facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R002", "W1",
+                null, null, null, null, Map.of("idempotent", true))))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(409));
         assertThat(repository.findByBusinessTaskId("2001").orElseThrow().getRobotCode()).isEqualTo("R001");
@@ -80,12 +100,14 @@ class DefaultSchedulerFacadeTest {
     // 终态后的重发只能查询原结果，不能把已完成的移动重新执行一遍。
     @Test
     void completedRequestReplay_returnsCompletedWithoutResubmission() {
-        facade.gotoPlace("1001", "2001", "R001", "W1", null, null, null, null, Map.of("idempotent", true));
+        facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", "W1",
+                null, null, null, null, Map.of("idempotent", true)));
         var record = repository.findByBusinessTaskId("2001").orElseThrow();
         record.setRmfTaskId("move.done");
         taskStateMirror.onTaskStateEvent(new TaskStateEvent("move.done", "completed", "go_to_place",
                 Map.of(), null, "fleet", "R001", 1L));
-        var retry = facade.gotoPlace("1001", "2001", "R001", "W1", null, null, null, null, Map.of("idempotent", true));
+        var retry = asMap(facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", "W1",
+                null, null, null, null, Map.of("idempotent", true))));
         assertThat(retry).containsEntry("task_status", "completed").containsEntry("execution_final", true);
         org.mockito.Mockito.verify(executionEngine, org.mockito.Mockito.times(1)).submit(any(), any(), any());
     }
@@ -96,8 +118,9 @@ class DefaultSchedulerFacadeTest {
         try (var callers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
             java.util.List<java.util.concurrent.Callable<String>> requests = java.util.stream.IntStream.range(0, 30)
                     .mapToObj(i -> (java.util.concurrent.Callable<String>) () ->
-                            (String) facade.gotoPlace("1001", "2001", "R001", "W1", null,
-                                    null, null, null, Map.of("idempotent", true)).get("scheduler_request_id")).toList();
+                            (String) asMap(facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", "W1",
+                                    null, null, null, null, Map.of("idempotent", true))))
+                                    .get("scheduler_request_id")).toList();
             var replies = callers.invokeAll(requests, 10, java.util.concurrent.TimeUnit.SECONDS);
             java.util.Set<String> ids = new java.util.HashSet<>();
             for (var reply : replies) ids.add(reply.get());
@@ -111,9 +134,10 @@ class DefaultSchedulerFacadeTest {
     void admissionFailure_isRecordedAndReplayDoesNotResubmit() {
         org.mockito.Mockito.doThrow(new IllegalStateException("executor closed"))
                 .when(executionEngine).submit(any(), any(), any());
-        assertThatThrownBy(() -> facade.gotoPlace("1001", "2001", "R001", "W1", null,
-                null, null, null, Map.of("idempotent", true))).isInstanceOf(IllegalStateException.class);
-        var replay = facade.gotoPlace("1001", "2001", "R001", "W1", null, null, null, null, Map.of("idempotent", true));
+        assertThatThrownBy(() -> facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", "W1",
+                null, null, null, null, Map.of("idempotent", true)))).isInstanceOf(IllegalStateException.class);
+        var replay = asMap(facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", "W1",
+                null, null, null, null, Map.of("idempotent", true))));
         assertThat(replay).containsEntry("task_status", "failed").containsEntry("execution_final", true);
         org.mockito.Mockito.verify(executionEngine, org.mockito.Mockito.times(1)).submit(any(), any(), any());
     }
@@ -137,8 +161,8 @@ class DefaultSchedulerFacadeTest {
     @Test
     void specifiedDispatchRejectsForeignClaimBeforeSavingRecord() {
         assignmentRegistry.assign("owner", "R001");
-        assertThatThrownBy(() -> facade.gotoPlace("other", "blocked", "R001", "inspection_start_1",
-                "default", null, null, null, Map.of()))
+        assertThatThrownBy(() -> facade.gotoPlace(new GotoPlaceCommand("other", "blocked", "R001",
+                "inspection_start_1", "default", null, null, null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(409));
         assertThat(repository.findByBusinessTaskId("blocked")).isEmpty();
@@ -148,12 +172,12 @@ class DefaultSchedulerFacadeTest {
     @Test
     void operationCallbacksKeepOwnershipAfterFinishAndExposeMillis() {
         assignmentRegistry.assign("owner", "R001");
-        var started = facade.startExternalOperation("owner", "R001", "op");
+        var started = asMap(facade.startExternalOperation("owner", "R001", "op"));
         assertThat(started.get("started_at")).isInstanceOf(Long.class);
-        assertThat(facade.robotUse("R001").get("external_operation")).isNotNull();
-        var finished = facade.finishExternalOperation("owner", "R001", "op");
+        assertThat(asMap(facade.robotUse("R001")).get("external_operation")).isNotNull();
+        var finished = asMap(facade.finishExternalOperation("owner", "R001", "op"));
         assertThat(finished.get("finished_at")).isInstanceOf(Long.class);
-        assertThat(facade.robotUse("R001")).containsEntry("taskflow_id", "owner")
+        assertThat(asMap(facade.robotUse("R001"))).containsEntry("taskflow_id", "owner")
                 .containsEntry("external_operation", null);
     }
 
@@ -184,7 +208,8 @@ class DefaultSchedulerFacadeTest {
                 executionEngine, new RobotAvailabilityService(
                         assignmentRegistry, new InMemoryTrafficRegistry()));
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                        bareFacade.gotoPlace("2001", null, "R001", "WP_A", null, null, null, null, null))
+                        bareFacade.gotoPlace(new GotoPlaceCommand("2001", null, "R001", "WP_A",
+                                null, null, null, null, null)))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -192,15 +217,16 @@ class DefaultSchedulerFacadeTest {
                     assertThat(http.getMessage()).contains("/api/v1/maps/upload");
                 });
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
-                        bareFacade.dispatchTask("2001", null, "R001", null, null, null, null,
-                                "goto_place", null, "WP_A", null, null, null))
+                        bareFacade.dispatchTask(new DispatchTaskCommand("2001", null, "R001", null,
+                                null, null, null, "goto_place", null, "WP_A", null, null, null)))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(503));
     }
 
     @Test
     void assignTask_withoutRobotCode_returns501WithFixedDetail() {
-        assertThatThrownBy(() -> facade.assignTask("1001", null, null, null, null, "P001", null))
+        assertThatThrownBy(() -> facade.assignTask(new AssignTaskCommand("1001", null, null, null, null,
+                "P001", null)))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -214,7 +240,8 @@ class DefaultSchedulerFacadeTest {
     // assign-task 指定 robot_code：分配成功，data 回带 robot_code 且任务流占用登记生效
     @Test
     void assignTask_withRobotCode_returnsRobotCodeData() {
-        Map<String, Object> data = facade.assignTask("1001", null, "R009", null, null, null, null);
+        Map<String, Object> data = asMap(facade.assignTask(new AssignTaskCommand("1001", null, "R009",
+                null, null, null, null)));
 
         assertThat(data).containsEntry("robot_code", "R009");
         assertThat(assignmentRegistry.isAssigned("1001")).isTrue();
@@ -223,20 +250,20 @@ class DefaultSchedulerFacadeTest {
     // assign-task 起始导航点缺省：仅传 robot_code 也能正常分配并返回 robot_code
     @Test
     void assignTask_allowsMissingNavPointStart() {
-        Map<String, Object> data = facade.assignTask("1001", null, "R001", null, null, null, null);
+        Map<String, Object> data = asMap(facade.assignTask(new AssignTaskCommand("1001", null, "R001",
+                null, null, null, null)));
 
         assertThat(data).containsEntry("robot_code", "R001");
     }
 
-    // release-robot 缺省 robot_code：释放该任务流下全部机器人指派，data 为 null 且占用登记清空
+    // release-robot 缺省 robot_code：释放该任务流下全部机器人指派，信封无 data 且占用登记清空
     @Test
     void releaseRobot_withoutRobotCode_releasesTaskflowAssignments() {
-        facade.assignTask("1001", null, "R001", null, null, "P001", null);
-        facade.assignTask("1001", null, "R001", null, null, "P001", null);
+        facade.assignTask(new AssignTaskCommand("1001", null, "R001", null, null, "P001", null));
+        facade.assignTask(new AssignTaskCommand("1001", null, "R001", null, null, "P001", null));
 
-        Map<String, Object> data = facade.releaseRobot("1001", null);
+        facade.releaseRobot("1001", null);
 
-        assertThat(data).isNull();
         assertThat(assignmentRegistry.isAssigned("1001")).isFalse();
     }
 
@@ -252,8 +279,8 @@ class DefaultSchedulerFacadeTest {
 
     @Test
     void gotoPlace_returnsPendingDispatchData() {
-        Map<String, Object> data = facade.gotoPlace("1001", "2001", "R001", "inspection_start_1",
-                "default", null, "NAV_SUPPLIES", null, Map.of());
+        Map<String, Object> data = asMap(facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001",
+                "inspection_start_1", "default", null, "NAV_SUPPLIES", null, Map.of())));
 
         assertThat(data.get("scheduler_request_id")).isNotNull();
         assertThat(data).containsEntry("business_task_id", "2001");
@@ -268,8 +295,8 @@ class DefaultSchedulerFacadeTest {
     // goto-place 导航目标点为空白：返回 400
     @Test
     void gotoPlace_withoutNavTargetPoint_returns400() {
-        assertThatThrownBy(() -> facade.gotoPlace("1001", "2001", "R001", " ",
-                null, null, null, null, Map.of()))
+        assertThatThrownBy(() -> facade.gotoPlace(new GotoPlaceCommand("1001", "2001", "R001", " ",
+                null, null, null, null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(400));
     }
@@ -278,8 +305,8 @@ class DefaultSchedulerFacadeTest {
 
     @Test
     void dispatchTask_normalizesBatterySwapAlias() {
-        facade.dispatchTask("tf", "task-1", "R001", null, null, null, null,
-                "battery_swap", null, "swap_station_1", "standby", null, Map.of());
+        facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", "R001", null, null, null, null,
+                "battery_swap", null, "swap_station_1", "standby", null, Map.of()));
 
         TaskRecord record = repository.findByBusinessTaskId("task-1").orElseThrow();
         assertThat(record.getCategory()).isEqualTo(TaskCategories.SWAP_BATTERY);
@@ -289,8 +316,8 @@ class DefaultSchedulerFacadeTest {
     @Test
     void dispatchTask_rejectsRemovedReplaceBatteryNames() {
         for (String removed : List.of("replace_battery", "replaceBattery")) {
-            assertThatThrownBy(() -> facade.dispatchTask("tf", "task-x", "R001", null, null, null, null,
-                    removed, null, "swap_station_1", "standby", null, Map.of()))
+            assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-x", "R001",
+                    null, null, null, null, removed, null, "swap_station_1", "standby", null, Map.of())))
                     .isInstanceOf(SchedulerHttpException.class)
                     .satisfies(e -> {
                         SchedulerHttpException http = (SchedulerHttpException) e;
@@ -303,8 +330,8 @@ class DefaultSchedulerFacadeTest {
     // dispatch_task 传非法 end_action（invalid）：返回 400
     @Test
     void dispatchTask_rejectsInvalidEndAction() {
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-1", null, null, null, null, null,
-                "quality_inspection", null, null, "invalid", null, Map.of()))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", null, null,
+                null, null, null, "quality_inspection", null, null, "invalid", null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(400));
     }
@@ -312,8 +339,8 @@ class DefaultSchedulerFacadeTest {
     // dispatch_task 的 earliest_start_time 非数字：返回 400
     @Test
     void dispatchTask_rejectsInvalidEarliestStartTime() {
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-1", null, null, null, null, null,
-                "quality_inspection", null, null, "standby", "not-a-number", Map.of()))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", null, null,
+                null, null, null, "quality_inspection", null, null, "standby", "not-a-number", Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(400));
     }
@@ -321,8 +348,8 @@ class DefaultSchedulerFacadeTest {
     // dispatch_task 同时传 fleet_name 与 robot_group 且不一致：返回 400，detail 提示二者必须匹配
     @Test
     void dispatchTask_rejectsMismatchedFleetAndRobotGroup() {
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-1", null, "RG001", "RG002", null, null,
-                "quality_inspection", null, null, "standby", null, Map.of()))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", null, "RG001",
+                "RG002", null, null, "quality_inspection", null, null, "standby", null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -334,8 +361,9 @@ class DefaultSchedulerFacadeTest {
     // dispatch_task return_home 未指定 robot_code：返回 400，detail 固定为 robot_code is required for return_home
     @Test
     void dispatchTask_returnHome_rejectsMissingRobotCode() {
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-home", null, null, "RG001", null, null,
-                "return_home", null, null, "standby", null, Map.of("home_waypoint", "home_A")))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-home", null, null,
+                "RG001", null, null, "return_home", null, null, "standby", null,
+                Map.of("home_waypoint", "home_A"))))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -347,8 +375,9 @@ class DefaultSchedulerFacadeTest {
     // dispatch_task return_home 缺 home_waypoint 且缺 nav_end_point：返回 400，detail 提示回家点参数必填
     @Test
     void dispatchTask_returnHome_rejectsMissingHomeWaypoint() {
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-home", "R001", null, "RG001", null, null,
-                "return_home", null, null, "standby", null, Map.of("dock_at_home", false)))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-home", "R001", null,
+                "RG001", null, null, "return_home", null, null, "standby", null,
+                Map.of("dock_at_home", false))))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -361,8 +390,9 @@ class DefaultSchedulerFacadeTest {
     // dispatch_task returnHome 别名的 home_waypoint 与 nav_end_point 指向不同点：返回 409 冲突
     @Test
     void dispatchTask_returnHome_rejectsHomeWaypointConflict() {
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-home", "R001", null, null, null, null,
-                "returnHome", null, "home_B", "standby", null, Map.of("home_waypoint", "home_A")))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-home", "R001", null,
+                null, null, null, "returnHome", null, "home_B", "standby", null,
+                Map.of("home_waypoint", "home_A"))))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(409));
     }
@@ -370,8 +400,8 @@ class DefaultSchedulerFacadeTest {
     // dispatch_task return_home 仅传 nav_end_point 作为回家点：受理成功，发布 published 且类别归档为 return_home
     @Test
     void dispatchTask_returnHome_usesNavEndPointAsHomeWaypoint() {
-        Map<String, Object> data = facade.dispatchTask("tf", "task-home", "R001", null, null, null, null,
-                "return_home", null, "home_A", "standby", null, Map.of());
+        Map<String, Object> data = asMap(facade.dispatchTask(new DispatchTaskCommand("tf", "task-home",
+                "R001", null, null, null, null, "return_home", null, "home_A", "standby", null, Map.of())));
 
         assertThat(data).containsEntry("dispatch_status", "published");
         assertThat(repository.findByBusinessTaskId("task-home").orElseThrow().getCategory())
@@ -382,7 +412,7 @@ class DefaultSchedulerFacadeTest {
 
     @Test
     void stopTask_requiresTaskIdOrRobotCode() {
-        assertThatThrownBy(() -> facade.stopTask(null, null, null, "cleanup"))
+        assertThatThrownBy(() -> facade.stopTask(new StopTaskCommand(null, null, null, "cleanup")))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(400));
     }
@@ -390,7 +420,7 @@ class DefaultSchedulerFacadeTest {
     // stop-task 任务记录不存在：返回 404，detail 固定为 task status record not found
     @Test
     void stopTask_missingRecord_returns404() {
-        assertThatThrownBy(() -> facade.stopTask("missing-task", null, null, null))
+        assertThatThrownBy(() -> facade.stopTask(new StopTaskCommand("missing-task", null, null, null)))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -402,10 +432,10 @@ class DefaultSchedulerFacadeTest {
     // stop-task 任务尚未收到 rmf_task_id（内核未受理）：返回 409，提示不可取消
     @Test
     void stopTask_requiresRmfTaskIdBeforeCancel() {
-        facade.dispatchTask("tf", "task-1", "R001", null, null, null, null,
-                "quality_inspection", null, null, "standby", null, Map.of());
+        facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", "R001", null, null, null, null,
+                "quality_inspection", null, null, "standby", null, Map.of()));
 
-        assertThatThrownBy(() -> facade.stopTask("task-1", null, null, null))
+        assertThatThrownBy(() -> facade.stopTask(new StopTaskCommand("task-1", null, null, null)))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -420,7 +450,8 @@ class DefaultSchedulerFacadeTest {
     void stopTask_byTaskId_marksCancelRequested() {
         String requestId = dispatchAndInjectKernelTask("task-1", "R001", "qi.dispatch-1", "underway");
 
-        Map<String, Object> data = facade.stopTask("task-1", null, null, "operator request");
+        Map<String, Object> data = asMap(facade.stopTask(new StopTaskCommand("task-1", null, null,
+                "operator request")));
 
         assertThat(data).containsEntry("task_id", "task-1");
         assertThat(data.get("stop_request_id")).isNotNull();
@@ -439,7 +470,7 @@ class DefaultSchedulerFacadeTest {
         dispatchAndInjectKernelTask("task-old", "R001", "qi.dispatch-old", "completed");
         dispatchAndInjectKernelTask("task-new", "R001", "qi.dispatch-new", "underway");
 
-        Map<String, Object> data = facade.stopTask(null, null, "R001", null);
+        Map<String, Object> data = asMap(facade.stopTask(new StopTaskCommand(null, null, "R001", null)));
 
         assertThat(data).containsEntry("task_id", "task-new");
         assertThat(data).containsEntry("rmf_task_id", "qi.dispatch-new");
@@ -449,9 +480,9 @@ class DefaultSchedulerFacadeTest {
     @Test
     void stopTask_cancelRequestedTask_staysAddressable() {
         dispatchAndInjectKernelTask("task-1", "R001", "qi.dispatch-1", "underway");
-        facade.stopTask("task-1", null, null, "first");
+        facade.stopTask(new StopTaskCommand("task-1", null, null, "first"));
 
-        Map<String, Object> second = facade.stopTask("task-1", null, null, "second");
+        Map<String, Object> second = asMap(facade.stopTask(new StopTaskCommand("task-1", null, null, "second")));
 
         assertThat(second).containsEntry("task_status", "cancel_requested");
     }
@@ -462,8 +493,10 @@ class DefaultSchedulerFacadeTest {
     void concurrentStopRequests_admitExactlyOneCancel() throws Exception {
         dispatchAndInjectKernelTask("task-1", "R001", "qi.dispatch-1", "underway");
         try (var callers = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
-            var first = callers.submit(() -> facade.stopTask("task-1", null, null, "first"));
-            var second = callers.submit(() -> facade.stopTask("task-1", null, null, "second"));
+            var first = callers.submit(() -> asMap(facade.stopTask(new StopTaskCommand("task-1", null, null,
+                    "first"))));
+            var second = callers.submit(() -> asMap(facade.stopTask(new StopTaskCommand("task-1", null, null,
+                    "second"))));
             assertThat(first.get(10, java.util.concurrent.TimeUnit.SECONDS))
                     .containsEntry("task_status", "cancel_requested");
             assertThat(second.get(10, java.util.concurrent.TimeUnit.SECONDS))
@@ -479,8 +512,8 @@ class DefaultSchedulerFacadeTest {
 
     @Test
     void taskStateEvent_refillsPublishedRecord() {
-        Map<String, Object> data = facade.dispatchTask("tf", "task-1", "R001", null, null, null, null,
-                "quality_inspection", null, null, "standby", null, Map.of());
+        Map<String, Object> data = asMap(facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", "R001",
+                null, null, null, null, "quality_inspection", null, null, "standby", null, Map.of())));
         String requestId = (String) data.get("scheduler_request_id");
 
         injectKernelEvent(requestId, "qi.dispatch-42", "queued");
@@ -494,14 +527,15 @@ class DefaultSchedulerFacadeTest {
     @Test
     void queryTaskStatus_returnsLatestTaskStateSnapshot() {
         seedRobot("R001", "RG001", "idle");
-        Map<String, Object> dispatchData = facade.dispatchTask("123456", "task-001", null, null, null, null,
-                null, "quality_inspection", null, null, "standby", null, Map.of());
+        Map<String, Object> dispatchData = asMap(facade.dispatchTask(new DispatchTaskCommand("123456",
+                "task-001", null, null, null, null, null, "quality_inspection", null, null, "standby",
+                null, Map.of())));
         String requestId = (String) dispatchData.get("scheduler_request_id");
         injectKernelEvent(requestId, "quality_inspection.dispatch-42", "queued");
         taskStateMirror.upsert(new TaskStateEvent("quality_inspection.dispatch-42", "completed",
                 "quality_inspection", Map.of(), Map.of(), null, null, requestId, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.queryTaskStatus("task-001");
+        Map<String, Object> data = asMap(facade.queryTaskStatus("task-001"));
 
         assertThat(data).containsEntry("task_id", "task-001");
         assertThat(data).containsEntry("business_task_id", "task-001");
@@ -529,14 +563,16 @@ class DefaultSchedulerFacadeTest {
     @Test
     void queryTaskStatus_byRequestId_keepsDuplicateBusinessTasksIsolated() {
         seedRobot("R001", "RG001", "idle");
-        String first = (String) facade.dispatchTask("tf", "task-duplicate", null, null, null, null, null,
-                "quality_inspection", null, null, "standby", null, Map.of()).get("scheduler_request_id");
-        String second = (String) facade.dispatchTask("tf", "task-duplicate", null, null, null, null, null,
-                "quality_inspection", null, null, "standby", null, Map.of()).get("scheduler_request_id");
+        String first = (String) asMap(facade.dispatchTask(new DispatchTaskCommand("tf", "task-duplicate",
+                null, null, null, null, null, "quality_inspection", null, null, "standby", null, Map.of())))
+                .get("scheduler_request_id");
+        String second = (String) asMap(facade.dispatchTask(new DispatchTaskCommand("tf", "task-duplicate",
+                null, null, null, null, null, "quality_inspection", null, null, "standby", null, Map.of())))
+                .get("scheduler_request_id");
         injectKernelEvent(first, "qi.dispatch-first", "queued");
 
-        Map<String, Object> firstStatus = facade.queryTaskStatusByRequestId(first);
-        Map<String, Object> secondStatus = facade.queryTaskStatusByRequestId(second);
+        Map<String, Object> firstStatus = asMap(facade.queryTaskStatusByRequestId(first));
+        Map<String, Object> secondStatus = asMap(facade.queryTaskStatusByRequestId(second));
 
         assertThat(firstStatus).containsEntry("rmf_task_id", "qi.dispatch-first");
         assertThat(firstStatus).containsEntry("rmf_response_received", true);
@@ -548,10 +584,10 @@ class DefaultSchedulerFacadeTest {
     @Test
     void queryTaskStatus_publishedWithoutKernelTask_showsQueued() {
         seedRobot("R001", "RG001", "idle");
-        facade.dispatchTask("tf", "task-1", null, null, null, null, null,
-                "quality_inspection", null, null, "standby", null, Map.of());
+        facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", null, null, null, null, null,
+                "quality_inspection", null, null, "standby", null, Map.of()));
 
-        Map<String, Object> data = facade.queryTaskStatus("task-1");
+        Map<String, Object> data = asMap(facade.queryTaskStatus("task-1"));
 
         assertThat(data).containsEntry("task_status", "queued");
         assertThat(data).containsEntry("dispatch_status", "published");
@@ -575,7 +611,7 @@ class DefaultSchedulerFacadeTest {
         taskStateMirror.upsert(new TaskStateEvent("quality_inspection.rmf-completed-001", "completed",
                 "quality_inspection", Map.of(), Map.of(), null, "R002", null, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.listTasks(null, false, null, 100, true);
+        Map<String, Object> data = asMap(facade.listTasks(new ListTasksQuery(null, false, null, 100, true)));
 
         assertThat(data).containsEntry("count", 1);
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) data.get("tasks");
@@ -596,7 +632,7 @@ class DefaultSchedulerFacadeTest {
                 "go_to_place", Map.of(), Map.of(), null, "R001", null,
                 System.currentTimeMillis() - 10_001));
 
-        Map<String, Object> data = facade.listTasks(null, false, null, 100, true);
+        Map<String, Object> data = asMap(facade.listTasks(new ListTasksQuery(null, false, null, 100, true)));
 
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) data.get("tasks");
         assertThat(tasks).hasSize(1);
@@ -614,7 +650,7 @@ class DefaultSchedulerFacadeTest {
         taskStateMirror.upsert(new TaskStateEvent("go_to_place.rmf-robot-002", "queued",
                 "go_to_place", Map.of(), Map.of(), null, "R002", null, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.listTasks("R002", false, null, 100, true);
+        Map<String, Object> data = asMap(facade.listTasks(new ListTasksQuery("R002", false, null, 100, true)));
 
         assertThat(data).containsEntry("count", 1);
         List<Map<String, Object>> tasks = (List<Map<String, Object>>) data.get("tasks");
@@ -629,7 +665,7 @@ class DefaultSchedulerFacadeTest {
         taskStateMirror.upsert(new TaskStateEvent("qi.rmf-completed-001", "completed",
                 "quality_inspection", Map.of(), Map.of(), null, "R002", null, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.listTasks(null, true, null, 100, false);
+        Map<String, Object> data = asMap(facade.listTasks(new ListTasksQuery(null, true, null, 100, false)));
 
         assertThat(data).containsEntry("count", 1);
         assertThat(data).containsEntry("execution_final_included", true);
@@ -641,7 +677,7 @@ class DefaultSchedulerFacadeTest {
     // list-tasks limit 非法（0）：返回 400
     @Test
     void listTasks_invalidLimit_returns400() {
-        assertThatThrownBy(() -> facade.listTasks(null, false, null, 0, true))
+        assertThatThrownBy(() -> facade.listTasks(new ListTasksQuery(null, false, null, 0, true)))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(400));
     }
@@ -652,7 +688,7 @@ class DefaultSchedulerFacadeTest {
     void assignCharger_defaultsWhenCandidatesEmpty() {
         chargerPool.register(charger("charger_A", "charger_A", "charger"));
 
-        Map<String, Object> data = facade.assignCharger("R001", null, null);
+        Map<String, Object> data = asMap(facade.assignCharger("R001", null, null));
 
         assertThat(data).containsEntry("charger_waypoint", "charger_A");
     }
@@ -699,21 +735,20 @@ class DefaultSchedulerFacadeTest {
         chargerPool.register(charger("charger_A", "charger_A", "charger"));
         chargerPool.register(charger("swap_1", "swap_1", "swap_station"));
 
-        Map<String, Object> data = facade.assignCharger("R001", null, "swap_station");
+        Map<String, Object> data = asMap(facade.assignCharger("R001", null, "swap_station"));
 
         assertThat(data).containsEntry("charger_waypoint", "swap_1");
     }
 
-    // release-charger 释放充电桩：data 为 null，且释放后该桩可被其他机器人重新分配
+    // release-charger 释放充电桩：信封无 data，且释放后该桩可被其他机器人重新分配
     @Test
     void releaseCharger_thenReassignable() {
         chargerPool.register(charger("charger_A", "charger_A", "charger"));
         facade.assignCharger("R001", null, null);
 
-        Map<String, Object> releaseData = facade.releaseCharger("R001", null, null);
+        facade.releaseCharger("R001", null, null);
 
-        assertThat(releaseData).isNull();
-        Map<String, Object> second = facade.assignCharger("R002", null, null);
+        Map<String, Object> second = asMap(facade.assignCharger("R002", null, null));
         assertThat(second).containsEntry("charger_waypoint", "charger_A");
     }
 
@@ -725,11 +760,11 @@ class DefaultSchedulerFacadeTest {
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(400));
     }
 
-    // robot-resources/release-resources 机器人无占用资源：查询返回空 Map，释放返回 null
+    // robot-resources 查询返回空 Map；release-resources 无资源可释放也正常返回（信封无 data）
     @Test
-    void robotResources_returnsEmptyMap_andReleaseResourcesReturnsNull() {
-        assertThat(facade.robotResources("R001")).isEqualTo(Map.of());
-        assertThat(facade.releaseResources("R001")).isNull();
+    void robotResources_returnsEmptyMap_andReleaseResourcesSucceeds() {
+        assertThat(asMap(facade.robotResources("R001"))).isEqualTo(Map.of());
+        facade.releaseResources("R001");
     }
 
     // release-resources 缺少 robot_code：返回 400
@@ -744,7 +779,7 @@ class DefaultSchedulerFacadeTest {
 
     @Test
     void reloadSceneResources_returnsFixedSkippedResponse() {
-        Map<String, Object> data = facade.reloadSceneResources(List.of("chargers"), true);
+        Map<String, Object> data = asMap(facade.reloadSceneResources(List.of("chargers"), true));
 
         assertThat(data).containsEntry("status", "skipped");
         assertThat(data).containsEntry("resource_update_enabled", false);
@@ -761,7 +796,7 @@ class DefaultSchedulerFacadeTest {
                 fleetStateMirror, assignmentRegistry, new SchedulerEventBus(publisher), emptyManager,
                 executionEngine, new RobotAvailabilityService(
                         assignmentRegistry, new InMemoryTrafficRegistry()));
-        Map<String, Object> data = bareFacade.sceneResourceStatus();
+        Map<String, Object> data = asMap(bareFacade.sceneResourceStatus());
 
         assertThat(data).containsEntry("configured", false);
         assertThat(data).containsEntry("status", "not_loaded");
@@ -775,8 +810,8 @@ class DefaultSchedulerFacadeTest {
     void dispatchTask_autoAssign_fleetGroupWithoutRobots_returns409Fast() {
         seedRobot("R001", "RG001", "idle");
 
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-1", null, null, "RG_EMPTY", null, null,
-                "quality_inspection", null, null, "standby", null, Map.of()))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", null, null,
+                "RG_EMPTY", null, null, "quality_inspection", null, null, "standby", null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -790,8 +825,8 @@ class DefaultSchedulerFacadeTest {
     // dispatch_task 自动分配且 RMS 无任何可见机器人：fail-fast 返回 409，detail 含 no robot is visible
     @Test
     void dispatchTask_autoAssign_noRobotsAtAll_returns409Fast() {
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-1", null, null, null, null, null,
-                "quality_inspection", null, null, "standby", null, Map.of()))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", null, null,
+                null, null, null, "quality_inspection", null, null, "standby", null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -806,8 +841,8 @@ class DefaultSchedulerFacadeTest {
         // 有机器人但全部忙碌/离线：瞬时不可用，不拦截，走排队等待语义
         seedRobot("R001", "RG001", "charging");
 
-        Map<String, Object> data = facade.dispatchTask("tf", "task-1", null, null, "RG001", null, null,
-                "quality_inspection", null, null, "standby", null, Map.of());
+        Map<String, Object> data = asMap(facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", null,
+                null, "RG001", null, null, "quality_inspection", null, null, "standby", null, Map.of())));
 
         assertThat(data).containsEntry("dispatch_status", "published");
         assertThat(data).containsEntry("task_status", "queued");
@@ -818,8 +853,8 @@ class DefaultSchedulerFacadeTest {
     void gotoPlace_autoAssign_usesRobotGroupFilterForAdmission() {
         seedRobot("R001", "RG001", "idle");
 
-        assertThatThrownBy(() -> facade.gotoPlace("1001", "2001", null, "inspection_start_1",
-                "RG_MISSING", null, null, null, Map.of()))
+        assertThatThrownBy(() -> facade.gotoPlace(new GotoPlaceCommand("1001", "2001", null,
+                "inspection_start_1", "RG_MISSING", null, null, null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> assertThat(((SchedulerHttpException) e).getHttpStatus()).isEqualTo(409));
     }
@@ -830,8 +865,8 @@ class DefaultSchedulerFacadeTest {
         // 生产协议兼容：任务流充电目标为机器人侧 SLAM 名（Goal_uX0Ef），调度图不可解析 → 自动分配充电位
         chargerPool.register(charger("C1", "C1", "charger"));
 
-        facade.dispatchTask("tf", "task-charge", "R001", null, null, null, null,
-                "charge", null, "Goal_uX0Ef", null, null, Map.of());
+        facade.dispatchTask(new DispatchTaskCommand("tf", "task-charge", "R001", null, null, null, null,
+                "charge", null, "Goal_uX0Ef", null, null, Map.of()));
 
         org.mockito.ArgumentCaptor<com.zioneer.robotscheduler.core.task.TaskGoal> captor =
                 org.mockito.ArgumentCaptor.forClass(com.zioneer.robotscheduler.core.task.TaskGoal.class);
@@ -847,8 +882,8 @@ class DefaultSchedulerFacadeTest {
         seedRobot("R001", "RG001", "idle");
         chargerPool.register(charger("C1", "C1", "charger"));
 
-        facade.dispatchTask("tf", "task-charge2", "R001", null, null, null, null,
-                "charge", "C1", "", null, null, Map.of());
+        facade.dispatchTask(new DispatchTaskCommand("tf", "task-charge2", "R001", null, null, null, null,
+                "charge", "C1", "", null, null, Map.of()));
 
         org.mockito.ArgumentCaptor<com.zioneer.robotscheduler.core.task.TaskGoal> captor =
                 org.mockito.ArgumentCaptor.forClass(com.zioneer.robotscheduler.core.task.TaskGoal.class);
@@ -866,9 +901,9 @@ class DefaultSchedulerFacadeTest {
         seedRobot("R001", "RG001", "idle");
         chargerPool.register(charger("C1", "C1", "charger"));
 
-        facade.dispatchTask("241870150773227520", "tf-241870150773227520-241870151515619328", "R001",
-                null, "RG_20260407_00001", "241850112506839040", "auto-goto-charge101",
-                "charge", null, "C1", null, null, Map.of());
+        facade.dispatchTask(new DispatchTaskCommand("241870150773227520", "tf-241870150773227520-241870151515619328",
+                "R001", null, "RG_20260407_00001", "241850112506839040", "auto-goto-charge101",
+                "charge", null, "C1", null, null, Map.of()));
 
         org.mockito.ArgumentCaptor<com.zioneer.robotscheduler.core.task.TaskGoal> captor =
                 org.mockito.ArgumentCaptor.forClass(com.zioneer.robotscheduler.core.task.TaskGoal.class);
@@ -882,8 +917,8 @@ class DefaultSchedulerFacadeTest {
     @Test
     void dispatchTask_qualityInspection_nonWorkstationTarget_rejectedFast() {
         seedRobot("R001", "RG001", "idle");
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-1", "R001", null, null, null, null,
-                "quality_inspection", null, "P1", "standby", null, Map.of()))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-1", "R001", null,
+                null, null, null, "quality_inspection", null, "P1", "standby", null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -897,8 +932,8 @@ class DefaultSchedulerFacadeTest {
     @Test
     void dispatchTask_charge_nonChargeTarget_rejectedFast() {
         seedRobot("R001", "RG001", "idle");
-        assertThatThrownBy(() -> facade.dispatchTask("tf", "task-2", "R001", null, null, null, null,
-                "charge", null, "W1", null, null, Map.of()))
+        assertThatThrownBy(() -> facade.dispatchTask(new DispatchTaskCommand("tf", "task-2", "R001", null,
+                null, null, null, "charge", null, "W1", null, null, Map.of())))
                 .isInstanceOf(SchedulerHttpException.class)
                 .satisfies(e -> {
                     SchedulerHttpException http = (SchedulerHttpException) e;
@@ -912,11 +947,11 @@ class DefaultSchedulerFacadeTest {
     void dispatchTask_correctTargetTypes_accepted() {
         seedRobot("R001", "RG001", "idle");
         // 质检→作业点、充电→充电位：类型匹配正常受理
-        Map<String, Object> qi = facade.dispatchTask("tf", "task-3", "R001", null, null, null, null,
-                "quality_inspection", null, "W1", "standby", null, Map.of());
+        Map<String, Object> qi = asMap(facade.dispatchTask(new DispatchTaskCommand("tf", "task-3", "R001",
+                null, null, null, null, "quality_inspection", null, "W1", "standby", null, Map.of())));
         assertThat(qi).containsEntry("dispatch_status", "published");
-        Map<String, Object> charge = facade.dispatchTask("tf", "task-4", "R001", null, null, null, null,
-                "charge", null, "C1", null, null, Map.of());
+        Map<String, Object> charge = asMap(facade.dispatchTask(new DispatchTaskCommand("tf", "task-4", "R001",
+                null, null, null, null, "charge", null, "C1", null, null, Map.of())));
         assertThat(charge).containsEntry("dispatch_status", "published");
     }
 
@@ -938,8 +973,8 @@ class DefaultSchedulerFacadeTest {
 
     /** dispatch 并注入内核受理事件（模拟旧栈 api_response + task_state_update 链路）。 */
     private String dispatchAndInjectKernelTask(String taskId, String robotCode, String rmfTaskId, String status) {
-        Map<String, Object> data = facade.dispatchTask("tf", taskId, robotCode, null, null, null, null,
-                "quality_inspection", null, null, "standby", null, Map.of());
+        Map<String, Object> data = asMap(facade.dispatchTask(new DispatchTaskCommand("tf", taskId, robotCode,
+                null, null, null, null, "quality_inspection", null, null, "standby", null, Map.of())));
         String requestId = (String) data.get("scheduler_request_id");
         injectKernelEvent(requestId, rmfTaskId, status);
         return requestId;

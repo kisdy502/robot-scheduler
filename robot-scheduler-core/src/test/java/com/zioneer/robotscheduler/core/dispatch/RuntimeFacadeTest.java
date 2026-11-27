@@ -3,6 +3,7 @@ package com.zioneer.robotscheduler.core.dispatch;
 import com.zioneer.robotscheduler.core.fleet.RobotAvailabilityService;
 import com.zioneer.robotscheduler.core.traffic.InMemoryTrafficRegistry;
 import com.zioneer.robotscheduler.core.charger.InMemoryChargerPool;
+import com.zioneer.robotscheduler.core.dispatch.request.RuntimeSnapshotQuery;
 import com.zioneer.robotscheduler.core.event.SchedulerEventBus;
 import com.zioneer.robotscheduler.core.fleet.FleetStateMirror;
 import com.zioneer.robotscheduler.core.fleet.RobotSnapshot;
@@ -14,6 +15,7 @@ import com.zioneer.robotscheduler.core.task.TaskStateEvent;
 import com.zioneer.robotscheduler.core.task.TaskStateMirror;
 import com.zioneer.robotscheduler.core.task.TaskExecutionEngine;
 import com.zioneer.robotscheduler.core.testsupport.InMemoryTaskRecordRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -29,9 +31,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * 运行态快照与切换预检测试（断言转译自旧栈 runtime_snapshot/pre_switch_check 场景）。
+ *
+ * <p>门面返回业务 bean，断言经 {@link #asMap} 序列化为 wire 键值后按键校验。</p>
  */
 @ExtendWith(MockitoExtension.class)
 class RuntimeFacadeTest {
+
+    private static final ObjectMapper WIRE = new ObjectMapper();
+
+    /** 门面响应 bean → wire 键值 Map（Jackson 序列化，与 HTTP 响应 JSON 同构）。 */
+    private static Map<String, Object> asMap(Object bean) {
+        return WIRE.convertValue(bean, new TypeReference<Map<String, Object>>() {
+        });
+    }
 
     @Mock
     private ApplicationEventPublisher publisher;
@@ -64,7 +76,7 @@ class RuntimeFacadeTest {
     void runtimeSnapshot_usesFleetStateForLiveRobotRows() {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "idle", 42.0, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 200)));
 
         List<Map<String, Object>> robots = (List<Map<String, Object>>) data.get("robots");
         assertThat(robots).hasSize(1);
@@ -83,7 +95,7 @@ class RuntimeFacadeTest {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "idle", 80.0,
                 System.currentTimeMillis() - 16_000));
 
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 200)));
 
         Map<String, Object> row = ((List<Map<String, Object>>) data.get("robots")).get(0);
         assertThat(row).containsEntry("online_status", "offline");
@@ -95,7 +107,7 @@ class RuntimeFacadeTest {
     void runtimeSnapshot_countsIdleLiveRobotAsAvailable() {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "idle", 80.0, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 200)));
 
         Map<String, Object> fleet = ((List<Map<String, Object>>) data.get("fleets")).get(0);
         assertThat(fleet).containsEntry("fleet_name", "fleet_A");
@@ -113,7 +125,7 @@ class RuntimeFacadeTest {
     void runtimeSnapshot_marksErrorRobotNotDispatchable() {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "error", 80.0, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 200)));
 
         Map<String, Object> row = ((List<Map<String, Object>>) data.get("robots")).get(0);
         assertThat(row.get("dispatchable")).isEqualTo(false);
@@ -127,7 +139,7 @@ class RuntimeFacadeTest {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "L1", "idle", 80.0, System.currentTimeMillis()));
         fleetStateMirror.upsert(robot("R002", "fleet_A", "L2", "idle", 80.0, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, "L2", 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, "L2", 200)));
 
         List<Map<String, Object>> robots = (List<Map<String, Object>>) data.get("robots");
         assertThat(robots).hasSize(1);
@@ -140,7 +152,7 @@ class RuntimeFacadeTest {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "idle", 80.0, System.currentTimeMillis()));
         fleetStateMirror.upsert(robot("R002", "fleet_B", "idle", 80.0, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.runtimeSnapshot(null, "fleet_B", null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, "fleet_B", null, 200)));
 
         assertThat((List<?>) data.get("robots")).hasSize(1);
         assertThat((List<Map<String, Object>>) data.get("fleets")).hasSize(1);
@@ -155,7 +167,7 @@ class RuntimeFacadeTest {
         taskStateMirror.upsert(new TaskStateEvent("go_to_place.dispatch-001", "running", "go_to_place",
                 Map.of(), Map.of(), "fleet_A", "R001", null, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 200)));
 
         Map<String, Object> row = ((List<Map<String, Object>>) data.get("robots")).get(0);
         assertThat(row).containsEntry("rmf_task_id", "go_to_place.dispatch-001");
@@ -175,19 +187,19 @@ class RuntimeFacadeTest {
         taskStateMirror.upsert(new TaskStateEvent("qi.completed-001", "completed", "quality_inspection",
                 Map.of(), Map.of(), null, "R001", null, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 200)));
 
         assertThat((List<?>) data.get("tasks")).isEmpty();
         assertThat(data).containsEntry("task_total", 0);
 
-        Map<String, Object> clamped = facade.runtimeSnapshot(null, null, null, 10_000);
+        Map<String, Object> clamped = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 10_000)));
         assertThat(clamped).containsEntry("task_list_limit", 1000);
     }
 
     // runtime-snapshot 充电桩汇总：预期返回 total/available/items/last_error 完整结构（无桩时计数为 0）
     @Test
     void runtimeSnapshot_chargerSummaryCounts() {
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 200)));
 
         Map<String, Object> chargers = (Map<String, Object>) data.get("chargers");
         assertThat(chargers).containsEntry("total", 0);
@@ -199,7 +211,7 @@ class RuntimeFacadeTest {
     // runtime-snapshot 组件健康段：预期 components 非空且每项含 component/status 字段
     @Test
     void runtimeSnapshot_containsComponentsSection() {
-        Map<String, Object> data = facade.runtimeSnapshot(null, null, null, 200);
+        Map<String, Object> data = asMap(facade.runtimeSnapshot(new RuntimeSnapshotQuery(null, null, null, 200)));
 
         List<Map<String, Object>> components = (List<Map<String, Object>>) data.get("components");
         assertThat(components).isNotEmpty();
@@ -211,7 +223,7 @@ class RuntimeFacadeTest {
 
     @Test
     void preSwitchCheck_noFleetStates_returnsUnknownAndAllowed() {
-        Map<String, Object> data = facade.preSwitchCheck("scene-2", null);
+        Map<String, Object> data = asMap(facade.preSwitchCheck("scene-2", null));
 
         assertThat(data).containsEntry("allowed", true);
         assertThat(data).containsEntry("check_result", "unknown");
@@ -224,7 +236,7 @@ class RuntimeFacadeTest {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "idle", 80.0, System.currentTimeMillis()));
         fleetStateMirror.upsert(robot("R002", "fleet_A", "charging", 20.0, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.preSwitchCheck("scene-2", "fleet_A");
+        Map<String, Object> data = asMap(facade.preSwitchCheck("scene-2", "fleet_A"));
 
         assertThat(data).containsEntry("allowed", true);
         assertThat(data).containsEntry("check_result", "ready");
@@ -240,7 +252,7 @@ class RuntimeFacadeTest {
     void preSwitchCheck_runningRobotBlocks() {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "running", 80.0, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.preSwitchCheck("scene-2", "fleet_A");
+        Map<String, Object> data = asMap(facade.preSwitchCheck("scene-2", "fleet_A"));
 
         assertThat(data).containsEntry("allowed", false);
         assertThat(data).containsEntry("check_result", "robots_running");
@@ -255,7 +267,7 @@ class RuntimeFacadeTest {
         taskStateMirror.upsert(new TaskStateEvent("qi.dispatch-001", "queued", "quality_inspection",
                 Map.of(), Map.of(), "fleet_A", "R001", null, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.preSwitchCheck("scene-2", "fleet_A");
+        Map<String, Object> data = asMap(facade.preSwitchCheck("scene-2", "fleet_A"));
 
         assertThat(data).containsEntry("allowed", false);
         assertThat(data).containsEntry("check_result", "tasks_pending");
@@ -269,7 +281,7 @@ class RuntimeFacadeTest {
     void preSwitchCheck_pausedRobotDoesNotBlock() {
         fleetStateMirror.upsert(robot("R001", "fleet_A", "paused", 80.0, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.preSwitchCheck("scene-2", "fleet_A");
+        Map<String, Object> data = asMap(facade.preSwitchCheck("scene-2", "fleet_A"));
 
         assertThat(data).containsEntry("allowed", true);
         assertThat(data).containsEntry("check_result", "ready");
@@ -282,7 +294,7 @@ class RuntimeFacadeTest {
         taskStateMirror.upsert(new TaskStateEvent("qi.dispatch-001", "completed", "quality_inspection",
                 Map.of(), Map.of(), "fleet_A", "R001", null, System.currentTimeMillis()));
 
-        Map<String, Object> data = facade.preSwitchCheck("scene-2", "fleet_A");
+        Map<String, Object> data = asMap(facade.preSwitchCheck("scene-2", "fleet_A"));
 
         assertThat(data).containsEntry("allowed", true);
         Map<String, Object> tasks = (Map<String, Object>) data.get("tasks");

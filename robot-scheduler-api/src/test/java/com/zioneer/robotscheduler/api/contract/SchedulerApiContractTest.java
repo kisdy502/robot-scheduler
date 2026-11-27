@@ -6,6 +6,23 @@ import com.zioneer.robotscheduler.api.controller.SchedulerResourceController;
 import com.zioneer.robotscheduler.api.controller.SchedulerTaskController;
 import com.zioneer.robotscheduler.core.dispatch.SchedulerFacade;
 import com.zioneer.robotscheduler.core.dispatch.SchedulerHttpException;
+import com.zioneer.robotscheduler.core.dispatch.request.GotoPlaceCommand;
+import com.zioneer.robotscheduler.core.dispatch.request.ListTasksQuery;
+import com.zioneer.robotscheduler.core.dispatch.request.RuntimeSnapshotQuery;
+import com.zioneer.robotscheduler.core.dispatch.request.StopTaskCommand;
+import com.zioneer.robotscheduler.core.dispatch.response.AssignTaskData;
+import com.zioneer.robotscheduler.core.dispatch.response.ChargerAssignData;
+import com.zioneer.robotscheduler.core.dispatch.response.DispatchData;
+import com.zioneer.robotscheduler.core.dispatch.response.ExternalOperationData;
+import com.zioneer.robotscheduler.core.dispatch.response.PreSwitchCheckData;
+import com.zioneer.robotscheduler.core.dispatch.response.ResourcesStatusData;
+import com.zioneer.robotscheduler.core.dispatch.response.RobotResourcesData;
+import com.zioneer.robotscheduler.core.dispatch.response.RobotUseData;
+import com.zioneer.robotscheduler.core.dispatch.response.SceneReloadData;
+import com.zioneer.robotscheduler.core.dispatch.response.SceneResourceStatusData;
+import com.zioneer.robotscheduler.core.dispatch.response.TaskListData;
+import com.zioneer.robotscheduler.core.dispatch.response.TaskStatusData;
+import com.zioneer.robotscheduler.core.dispatch.response.RuntimeSnapshotData;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -25,6 +42,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -34,6 +53,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 调度端点 HTTP 契约测试（对齐旧栈 envelope / FastAPI detail 错误格式 / snake_case 字段）。
+ *
+ * <p>门面为 Mock：入参用 bean 匹配/captor 断言，出参用响应 bean 构造 fixture，
+ * JSON 断言验证业务 bean 的 snake_case wire 输出。</p>
  */
 @WebMvcTest(controllers = {SchedulerTaskController.class, SchedulerResourceController.class,
         RuntimeController.class, com.zioneer.robotscheduler.api.controller.RobotUseController.class})
@@ -46,11 +68,29 @@ class SchedulerApiContractTest {
     @MockBean
     private SchedulerFacade schedulerFacade;
 
+    private static DispatchData dispatchData(String requestId, String dispatchStatus, String taskStatus) {
+        DispatchData data = new DispatchData();
+        data.setSchedulerRequestId(requestId);
+        data.setDispatchStatus(dispatchStatus);
+        data.setTaskStatus(taskStatus);
+        return data;
+    }
+
+    private static ExternalOperationData operationData(String robotCode, String state, long startedAt,
+                                                       Long finishedAt) {
+        ExternalOperationData data = new ExternalOperationData();
+        data.setRobotCode(robotCode);
+        data.setState(state);
+        data.setStartedAt(startedAt);
+        data.setFinishedAt(finishedAt);
+        return data;
+    }
+
     // 新流程的幂等选项按原 parameters 透传，成功文案及冲突错误信封仍遵循旧接口契约。
     @Test
     void idempotentMove_preservesPublishedEnvelopeAnd409Detail() throws Exception {
-        when(schedulerFacade.gotoPlace(anyString(), anyString(), anyString(), anyString(), any(),
-                any(), any(), any(), any())).thenReturn(Map.of("scheduler_request_id", "same-request"))
+        when(schedulerFacade.gotoPlace(any(GotoPlaceCommand.class)))
+                .thenReturn(dispatchData("same-request", "published", "queued"))
                 .thenThrow(SchedulerHttpException.conflict("task_id already exists with a different request"));
         String body = """
                 {"taskflow_id":1001,"task_id":2001,"robot_code":"R1","nav_target_point":"W1",
@@ -61,8 +101,13 @@ class SchedulerApiContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.msg").value("request published; execution pending"))
                 .andExpect(jsonPath("$.data.scheduler_request_id").value("same-request"));
-        verify(schedulerFacade).gotoPlace(eq("1001"), eq("2001"), eq("R1"), eq("W1"), any(),
-                any(), any(), any(), eq(Map.of("idempotent", true)));
+        ArgumentCaptor<GotoPlaceCommand> command = ArgumentCaptor.forClass(GotoPlaceCommand.class);
+        verify(schedulerFacade).gotoPlace(command.capture());
+        assertThat(command.getValue().taskflowId()).isEqualTo("1001");
+        assertThat(command.getValue().taskId()).isEqualTo("2001");
+        assertThat(command.getValue().robotCode()).isEqualTo("R1");
+        assertThat(command.getValue().navTargetPoint()).isEqualTo("W1");
+        assertThat(command.getValue().parameters()).isEqualTo(Map.of("idempotent", true));
         mockMvc.perform(post("/api/v1/scheduler/goto-place")
                         .contentType(MediaType.APPLICATION_JSON).content(body.replace("W1", "W2")))
                 .andExpect(status().isConflict())
@@ -89,7 +134,7 @@ class SchedulerApiContractTest {
         @Test
         void startAndFinishUseLegacyEnvelopeAndUnixMillis() throws Exception {
             when(schedulerFacade.startExternalOperation("1001", "R1", "photo-1"))
-                    .thenReturn(Map.of("robot_code", "R1", "state", "running", "started_at", 1793613600000L));
+                    .thenReturn(operationData("R1", "running", 1793613600000L, null));
             mockMvc.perform(post("/api/v1/scheduler/external-operations/start")
                             .contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.status").value(0))
@@ -97,7 +142,7 @@ class SchedulerApiContractTest {
                     .andExpect(jsonPath("$.data.started_at").value(1793613600000L))
                     .andExpect(jsonPath("$.timestamp").isNumber());
             when(schedulerFacade.finishExternalOperation("1001", "R1", "photo-1"))
-                    .thenReturn(Map.of("state", "finished", "finished_at", 1793613601000L));
+                    .thenReturn(operationData("R1", "finished", 1793613600000L, 1793613601000L));
             mockMvc.perform(post("/api/v1/scheduler/external-operations/finish")
                             .contentType(MediaType.APPLICATION_JSON).content(body))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.state").value("finished"))
@@ -121,8 +166,10 @@ class SchedulerApiContractTest {
         // 通过独立使用状态接口查询机器人和持有者，响应沿用现有成功信封。
         @Test
         void usageCanBeQueriedWithoutChangingLegacyResourceResponse() throws Exception {
-            when(schedulerFacade.robotUse("R1"))
-                    .thenReturn(Map.of("robot_code", "R1", "taskflow_id", "1001"));
+            RobotUseData use = new RobotUseData();
+            use.setRobotCode("R1");
+            use.setTaskflowId("1001");
+            when(schedulerFacade.robotUse("R1")).thenReturn(use);
             mockMvc.perform(get("/api/v1/scheduler/robot-use").param("robot_code", "R1"))
                     .andExpect(status().isOk()).andExpect(jsonPath("$.data.taskflow_id").value("1001"));
         }
@@ -133,8 +180,9 @@ class SchedulerApiContractTest {
 
         @Test
         void assignTask_success_returnsEnvelopeWithTimestampAndSnakeCaseFields() throws Exception {
-            when(schedulerFacade.assignTask(anyString(), any(), anyString(), any(), any(),
-                    any(), any())).thenReturn(Map.of("robot_code", "R009"));
+            AssignTaskData assignData = new AssignTaskData();
+            assignData.setRobotCode("R009");
+            when(schedulerFacade.assignTask(any())).thenReturn(assignData);
 
             mockMvc.perform(post("/api/v1/scheduler/assign-task")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -147,20 +195,18 @@ class SchedulerApiContractTest {
                     .andExpect(jsonPath("$.data.robot_code").value("R009"))
                     .andExpect(jsonPath("$.timestamp").isNumber());
 
-            // 请求体 snake_case 绑定到 camelCase DTO 的验证
-            ArgumentCaptor<String> taskflowId = ArgumentCaptor.forClass(String.class);
-            ArgumentCaptor<String> robotCode = ArgumentCaptor.forClass(String.class);
-            verify(schedulerFacade).assignTask(taskflowId.capture(), any(), robotCode.capture(),
-                    any(), any(), any(), any());
-            assertThat(taskflowId.getValue()).isEqualTo("1001");
-            assertThat(robotCode.getValue()).isEqualTo("R009");
+            // 请求体 snake_case 绑定到 camelCase DTO 后映射进 Command 的验证
+            ArgumentCaptor<com.zioneer.robotscheduler.core.dispatch.request.AssignTaskCommand> command =
+                    ArgumentCaptor.forClass(com.zioneer.robotscheduler.core.dispatch.request.AssignTaskCommand.class);
+            verify(schedulerFacade).assignTask(command.capture());
+            assertThat(command.getValue().taskflowId()).isEqualTo("1001");
+            assertThat(command.getValue().robotCode()).isEqualTo("R009");
         }
 
         @Test
         void gotoPlace_success_returnsPublishedMessage() throws Exception {
-            when(schedulerFacade.gotoPlace(anyString(), anyString(), any(), anyString(), any(), any(),
-                    any(), any(), any()))
-                    .thenReturn(Map.of("dispatch_status", "published", "task_status", "queued"));
+            when(schedulerFacade.gotoPlace(any(GotoPlaceCommand.class)))
+                    .thenReturn(dispatchData(null, "published", "queued"));
 
             mockMvc.perform(post("/api/v1/scheduler/goto-place")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -188,8 +234,8 @@ class SchedulerApiContractTest {
         }
 
         @Test
-        void dispatchTask_nullDataEnvelopeFieldIsAlwaysPresent() throws Exception {
-            when(schedulerFacade.releaseResources("R001")).thenReturn(null);
+        void releaseResources_nullDataEnvelopeFieldIsAlwaysPresent() throws Exception {
+            doNothing().when(schedulerFacade).releaseResources("R001");
 
             mockMvc.perform(post("/api/v1/scheduler/release-resources")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -207,7 +253,7 @@ class SchedulerApiContractTest {
 
         @Test
         void schedulerHttpException_mapsToFastApiDetailFormat() throws Exception {
-            when(schedulerFacade.assignTask(anyString(), any(), any(), any(), any(), any(), any()))
+            when(schedulerFacade.assignTask(any()))
                     .thenThrow(new SchedulerHttpException(501,
                             "automatic robot allocation requires fleet state integration; "
                                     + "robot_code is required for now"));
@@ -225,7 +271,7 @@ class SchedulerApiContractTest {
 
         @Test
         void stopTask_notFound_returns404Detail() throws Exception {
-            when(schedulerFacade.stopTask(isNull(), isNull(), isNull(), isNull()))
+            when(schedulerFacade.stopTask(any(StopTaskCommand.class)))
                     .thenThrow(new SchedulerHttpException(404, "task status record not found"));
 
             mockMvc.perform(post("/api/v1/scheduler/stop-task")
@@ -262,9 +308,13 @@ class SchedulerApiContractTest {
 
         @Test
         void listTasks_bindsSnakeCaseQueryParams() throws Exception {
-            when(schedulerFacade.listTasks("R001", true, "running", 50, false))
-                    .thenReturn(Map.of("tasks", List.of(), "count", 0, "total", 0,
-                            "execution_final_included", true));
+            TaskListData listData = new TaskListData();
+            listData.setTasks(List.of());
+            listData.setCount(0);
+            listData.setTotal(0);
+            listData.setExecutionFinalIncluded(true);
+            when(schedulerFacade.listTasks(new ListTasksQuery("R001", true, "running", 50, false)))
+                    .thenReturn(listData);
 
             mockMvc.perform(get("/api/v1/scheduler/rmf/tasks")
                             .param("robot_code", "R001")
@@ -276,25 +326,26 @@ class SchedulerApiContractTest {
                     .andExpect(jsonPath("$.data.count").value(0))
                     .andExpect(jsonPath("$.data.execution_final_included").value(true));
 
-            verify(schedulerFacade).listTasks("R001", true, "running", 50, false);
+            verify(schedulerFacade).listTasks(new ListTasksQuery("R001", true, "running", 50, false));
         }
 
         @Test
         void listTasks_defaultQueryParams() throws Exception {
-            when(schedulerFacade.listTasks(isNull(), eq(false), isNull(), eq(100), eq(true)))
-                    .thenReturn(Map.of("tasks", List.of(), "count", 0, "total", 0,
-                            "execution_final_included", false));
+            when(schedulerFacade.listTasks(new ListTasksQuery(null, false, null, 100, true)))
+                    .thenReturn(new TaskListData());
 
             mockMvc.perform(get("/api/v1/scheduler/rmf/tasks"))
                     .andExpect(status().isOk());
 
-            verify(schedulerFacade).listTasks(null, false, null, 100, true);
+            verify(schedulerFacade).listTasks(new ListTasksQuery(null, false, null, 100, true));
         }
 
         @Test
         void taskStatus_byRequestId_bindsRequiredParam() throws Exception {
-            when(schedulerFacade.queryTaskStatusByRequestId("req-001"))
-                    .thenReturn(Map.of("task_id", "task-1", "task_status", "queued"));
+            TaskStatusData statusData = new TaskStatusData();
+            statusData.setTaskId("task-1");
+            statusData.setTaskStatus("queued");
+            when(schedulerFacade.queryTaskStatusByRequestId("req-001")).thenReturn(statusData);
 
             mockMvc.perform(get("/api/v1/scheduler/tasks/status")
                             .param("scheduler_request_id", "req-001"))
@@ -311,8 +362,10 @@ class SchedulerApiContractTest {
 
         @Test
         void preSwitchCheck_bindsParams() throws Exception {
-            when(schedulerFacade.preSwitchCheck("scene-2", "fleet_A"))
-                    .thenReturn(Map.of("allowed", true, "check_result", "ready"));
+            PreSwitchCheckData checkData = new PreSwitchCheckData();
+            checkData.setAllowed(true);
+            checkData.setCheckResult("ready");
+            when(schedulerFacade.preSwitchCheck("scene-2", "fleet_A")).thenReturn(checkData);
 
             mockMvc.perform(get("/api/v1/scheduler/pre-switch-check")
                             .param("scene_code", "scene-2")
@@ -324,8 +377,10 @@ class SchedulerApiContractTest {
 
         @Test
         void runtimeSnapshot_bindsParams() throws Exception {
-            when(schedulerFacade.runtimeSnapshot("scene-2", "fleet_A", "L1", 500))
-                    .thenReturn(Map.of("generated_at", 1L));
+            RuntimeSnapshotData snapshotData = new RuntimeSnapshotData();
+            snapshotData.setGeneratedAt(1L);
+            when(schedulerFacade.runtimeSnapshot(new RuntimeSnapshotQuery("scene-2", "fleet_A", "L1", 500)))
+                    .thenReturn(snapshotData);
 
             mockMvc.perform(get("/api/v1/runtime/fleets/snapshot")
                             .param("scene_code", "scene-2")
@@ -335,12 +390,12 @@ class SchedulerApiContractTest {
                     .andExpect(status().isOk())
                     .andExpect(jsonPath("$.data.generated_at").value(1));
 
-            verify(schedulerFacade).runtimeSnapshot("scene-2", "fleet_A", "L1", 500);
+            verify(schedulerFacade).runtimeSnapshot(new RuntimeSnapshotQuery("scene-2", "fleet_A", "L1", 500));
         }
 
         @Test
         void robotResources_returnsEmptyObjectData() throws Exception {
-            when(schedulerFacade.robotResources("R001")).thenReturn(Map.of());
+            when(schedulerFacade.robotResources("R001")).thenReturn(new RobotResourcesData());
 
             mockMvc.perform(get("/api/v1/scheduler/robot-resources")
                             .param("robot_code", "R001"))
@@ -354,8 +409,9 @@ class SchedulerApiContractTest {
 
         @Test
         void assignCharger_success_returnsChargerWaypoint() throws Exception {
-            when(schedulerFacade.assignCharger(eq("R001"), any(), isNull()))
-                    .thenReturn(Map.of("charger_waypoint", "charger_A"));
+            ChargerAssignData assignData = new ChargerAssignData();
+            assignData.setChargerWaypoint("charger_A");
+            when(schedulerFacade.assignCharger(eq("R001"), any(), isNull())).thenReturn(assignData);
 
             mockMvc.perform(post("/api/v1/scheduler/assign-charger")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -368,9 +424,8 @@ class SchedulerApiContractTest {
 
         @Test
         void releaseCharger_missingBothTargets_returns400() throws Exception {
-            when(schedulerFacade.releaseCharger(isNull(), isNull(), isNull()))
-                    .thenThrow(new SchedulerHttpException(400,
-                            "robot_code or charger_waypoint is required"));
+            doThrow(new SchedulerHttpException(400, "robot_code or charger_waypoint is required"))
+                    .when(schedulerFacade).releaseCharger(isNull(), isNull(), isNull());
 
             mockMvc.perform(post("/api/v1/scheduler/release-charger")
                             .contentType(MediaType.APPLICATION_JSON)
@@ -381,8 +436,10 @@ class SchedulerApiContractTest {
 
         @Test
         void sceneResourceStatus_returnsEnvelope() throws Exception {
-            when(schedulerFacade.sceneResourceStatus())
-                    .thenReturn(Map.of("configured", false, "status", "not_loaded"));
+            SceneResourceStatusData statusData = new SceneResourceStatusData();
+            statusData.setConfigured(false);
+            statusData.setStatus("not_loaded");
+            when(schedulerFacade.sceneResourceStatus()).thenReturn(statusData);
 
             mockMvc.perform(get("/api/v1/scheduler/scene-resources/status"))
                     .andExpect(status().isOk())
@@ -392,8 +449,9 @@ class SchedulerApiContractTest {
 
         @Test
         void reloadSceneResources_emptyBody_returnsSkippedResponse() throws Exception {
-            when(schedulerFacade.reloadSceneResources(isNull(), eq(true)))
-                    .thenReturn(Map.of("status", "skipped"));
+            SceneReloadData reloadData = new SceneReloadData();
+            reloadData.setStatus("skipped");
+            when(schedulerFacade.reloadSceneResources(isNull(), eq(true))).thenReturn(reloadData);
 
             ResultActions result = mockMvc.perform(post("/api/v1/scheduler/scene-resources/reload"));
             result.andExpect(status().isOk())
@@ -404,8 +462,10 @@ class SchedulerApiContractTest {
 
         @Test
         void resourcesStatus_returnsEnvelopeWithLocalPath() throws Exception {
-            when(schedulerFacade.resourcesStatus())
-                    .thenReturn(Map.of("configured", false, "local_path", "/scene"));
+            ResourcesStatusData statusData = new ResourcesStatusData();
+            statusData.setConfigured(false);
+            statusData.setLocalPath("/scene");
+            when(schedulerFacade.resourcesStatus()).thenReturn(statusData);
 
             mockMvc.perform(get("/api/v1/resources/status"))
                     .andExpect(status().isOk())
