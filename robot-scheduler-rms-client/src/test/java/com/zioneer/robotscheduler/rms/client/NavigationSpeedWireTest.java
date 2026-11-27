@@ -24,7 +24,7 @@ class NavigationSpeedWireTest {
         server.createContext("/api/v1/robot-management/rmf/robots/R001/navigate", exchange -> {
             try {
                 request.set(mapper.readTree(exchange.getRequestBody()));
-                byte[] response = "{\"status\":\"success\",\"data\":{\"accepted\":true}}"
+                byte[] response = "{\"status\":0,\"msg\":\"success\",\"data\":{\"accepted\":true}}"
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");
                 exchange.sendResponseHeaders(200, response.length);

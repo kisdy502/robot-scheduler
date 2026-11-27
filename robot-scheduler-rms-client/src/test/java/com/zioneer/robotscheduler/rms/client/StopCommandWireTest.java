@@ -17,7 +17,7 @@ class StopCommandWireTest {
         server.createContext("/api/v1/robot-management/rmf/robots/R001/stop", exchange -> {
             try {
                 exchange.getRequestBody().readAllBytes();
-                byte[] response = ("{\"status\":\"success\",\"data\":{\"accepted\":false,"
+                byte[] response = ("{\"status\":0,\"msg\":\"success\",\"data\":{\"accepted\":false,"
                         + "\"retriable\":false,\"result_code\":\"" + code.get() + "\"}}")
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().set("Content-Type", "application/json");

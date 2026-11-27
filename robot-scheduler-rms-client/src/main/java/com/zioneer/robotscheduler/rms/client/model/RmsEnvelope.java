@@ -9,9 +9,10 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * RMS 响应信封（双契约兼容）：数值信封 {status:0, msg, data} 与布尔信封 {success, data}。
+ * RMS 响应信封（实测契约）：{status, msg, data}，status 为 int（0=成功，非 0 为 RMS 错误码如 40410）。
  *
- * <p>status 可能是数值（0=成功）或字符串（"success"），按 Object 容忍；
+ * <p>成功判定不读 status——命令端点由 data.accepted/retriable/result_code 决定（201127 探针实测：
+ * navigate/stop 的业务拒绝仍回 status=0 + accepted=false），status 仅保留契约可读性与 trace 对拍。
  * 裸根兼容：极老版本命令字段直接落在根级（无 data），由 {@code extras} 捕获后兜底转换。</p>
  */
 @Getter
@@ -19,11 +20,9 @@ import java.util.Map;
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class RmsEnvelope<T> {
 
-    private Object status;
+    private Integer status;
 
     private String msg;
-
-    private Boolean success;
 
     private T data;
 
