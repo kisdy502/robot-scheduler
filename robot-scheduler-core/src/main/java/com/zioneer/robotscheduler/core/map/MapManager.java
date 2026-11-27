@@ -24,6 +24,7 @@ public class MapManager {
     private int activeBindings;
     private long generation;
     private Runnable onActivated;
+    private Runnable staleRecoveryCleanup;
     private BooleanSupplier activationBlocked = () -> false;
     private String recoveryMapName;
     private String recoveryMapVersion;
@@ -59,7 +60,12 @@ public class MapManager {
         this.onActivated = onActivated;
     }
 
-    /** 由装配层补充交通占用检查；驻留占用也必须先解除，才允许切换地图。 */
+    /** 启动时恢复占用与存档地图版本不符：丢弃旧图占用（装配层注入，清内存 + 落库空快照）。 */
+    public synchronized void setStaleRecoveryCleanup(Runnable staleRecoveryCleanup) {
+        this.staleRecoveryCleanup = staleRecoveryCleanup;
+    }
+
+    /** 由装配层补充任务占用检查（外部作业/路线预约/停止确认）；静止驻留不算阻塞，激活时统一清理。 */
     public synchronized void setActivationBlocked(BooleanSupplier activationBlocked) {
         this.activationBlocked = java.util.Objects.requireNonNull(activationBlocked);
     }
@@ -146,21 +152,34 @@ public class MapManager {
         boolean initialLoad = activeSnapshot == null && !persist && recoveryMapName != null;
         if (initialLoad && recoveryMapName != null && (!recoveryMapName.equals(metadata.getMapName())
                 || !recoveryMapVersion.equals(metadata.getVersionInfo().getVersion()))) {
-            throw new MapActivationConflictException("启动地图与恢复占用的地图版本不一致");
+            // 旧图资源 ID 在新图无意义：丢弃旧占用（含落库清理）而不是拒绝启动——
+            // 在线机器人会随位置帧在新图重新登记驻留；清理失败则中止启动（不能带着无法解释的占用继续）
+            log.warn("启动地图 {}:{} 与恢复占用地图 {}:{} 版本不一致，丢弃旧图占用（在线机器人将重新登记驻留）",
+                    metadata.getMapName(), metadata.getVersionInfo().getVersion(),
+                    recoveryMapName, recoveryMapVersion);
+            if (staleRecoveryCleanup != null) {
+                staleRecoveryCleanup.run();
+            }
+            recoveryMapName = null;
+            recoveryMapVersion = null;
         }
         if (!initialLoad && activationBlocked.getAsBoolean()) {
-            throw new MapActivationConflictException("仍有交通占用（含机器人驻留），请确认机器人停止并解除占用后再切换");
+            throw new MapActivationConflictException("仍有任务执行或交通占用（停止确认中），请等待任务结束、机器人静止后再切换");
         }
         // 构图失败时旧快照、存档均不变；门禁通过后才执行清理与存档。
         NavigationGraph graph = NavigationGraph.from(metadata);
-        if (onActivated != null) {
+        if (onActivated != null && !initialLoad) {
+            // 启动恢复加载不触发切图清理：恢复占用的语义就是延续旧图；且此时 activeSnapshot
+            // 尚为 null，清理只能清内存无法落库，会把"旧图驻留"变成切图后版本不一致的启动砖
             onActivated.run();
         }
         if (persist) {
             archiveRepository.findByMapNameAndVersion(archive.getMapName(), archive.getVersion())
                     .ifPresentOrElse(existing -> {
                         archive.setId(existing.getId());
-                        archive.setActivatedAt(existing.getActivatedAt());
+                        // 重传同名版本也刷新激活时间：重启按 activated_at 倒序取"最后激活的图"，
+                        // 保留旧值会让先激活的旧图在重启后反而被加载
+                        archive.setActivatedAt(Instant.now());
                         archiveRepository.update(archive);
                     }, () -> archiveRepository.save(archive));
         }

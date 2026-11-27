@@ -147,4 +147,39 @@ class MapManagerTest {
                 .isInstanceOf(MapMetadataException.class);
         assertThat(manager.activeSnapshot()).isEmpty();
     }
+
+    // 场景：恢复占用引用旧图版本，存档激活的已是新图（切图后重启）
+    // 预期：不再拒绝启动——丢弃旧占用（钩子可见）、新图正常加载
+    @Test
+    void staleRecoveryOccupation_isDiscardedAndStartupProceeds() {
+        manager.requireRecoveryMap("BindingMap", "v1");
+        Runnable discard = mock(Runnable.class);
+        manager.setStaleRecoveryCleanup(discard);
+        var archive = new com.zioneer.robotscheduler.core.repository.MapArchive();
+        archive.setMetadataJson(json("v2", 10));
+        when(repository.findActive()).thenReturn(Optional.of(archive));
+
+        assertThat(manager.loadFromArchive()).isTrue();
+        assertThat(manager.activeSnapshot().orElseThrow().version()).isEqualTo("v2");
+        verify(discard).run();
+    }
+
+    // 场景：启动恢复加载（版本一致）不得触发切图清理回调——恢复占用的语义是延续旧图；
+    // 清掉且 activeSnapshot 为 null 无法落库 = 旧图驻留只清内存不落库，切图后重启即版本不一致砖死
+    @Test
+    void startupRestoreLoad_skipsSwitchCleanupCallback() {
+        manager.requireRecoveryMap("BindingMap", "v1");
+        Runnable discard = mock(Runnable.class);
+        Runnable onActivated = mock(Runnable.class);
+        manager.setStaleRecoveryCleanup(discard);
+        manager.setOnActivated(onActivated);
+        var archive = new com.zioneer.robotscheduler.core.repository.MapArchive();
+        archive.setMetadataJson(json("v1", 1));
+        when(repository.findActive()).thenReturn(Optional.of(archive));
+
+        assertThat(manager.loadFromArchive()).isTrue();
+        assertThat(manager.activeSnapshot().orElseThrow().version()).isEqualTo("v1");
+        verify(onActivated, never()).run();
+        verify(discard, never()).run();
+    }
 }

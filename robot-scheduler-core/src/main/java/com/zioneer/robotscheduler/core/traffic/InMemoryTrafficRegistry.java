@@ -331,6 +331,21 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
     }
 
     @Override
+    public synchronized boolean hasBlockingOccupations() {
+        return !occupationByRobot.isEmpty() || !stopHolds.isEmpty();
+    }
+
+    @Override
+    public synchronized void clearAllForMapSwitch() {
+        occupationByRobot.clear();
+        segmentOwner.clear();
+        waypointOwner.clear();
+        dwellWaypointByRobot.clear();
+        dwellSegmentByRobot.clear();
+        stopHolds.clear();
+    }
+
+    @Override
     public synchronized Map<String, OccupiedResources> occupationSnapshot() {
         Map<String, OccupiedResources> snapshot = new HashMap<>();
         // 任务占用（可变集合重建：后续驻留 merge 需要写入，Set.copyOf 不可变会抛 UnsupportedOperationException）

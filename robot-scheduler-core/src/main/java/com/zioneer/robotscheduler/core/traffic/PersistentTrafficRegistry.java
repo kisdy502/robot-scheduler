@@ -147,6 +147,36 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
     @Override
     public synchronized Map<String, OccupiedResources> occupationSnapshot() { return delegate.occupationSnapshot(); }
     @Override
+    public synchronized boolean hasBlockingOccupations() { return delegate.hasBlockingOccupations(); }
+
+    /** 切图清理必须落盘：内存清了但 DB 残留旧图驻留，重启恢复会因地图版本不符拒绝启动。
+     *  落盘不依赖当前激活地图（启动丢弃场景地图尚未激活，空行带空图名，恢复时按无资源跳过）。 */
+    @Override
+    public synchronized void clearAllForMapSwitch() {
+        java.util.Set<String> robots = new java.util.HashSet<>(delegate.occupationSnapshot().keySet());
+        if (robots.isEmpty()) {
+            return;
+        }
+        java.util.List<TrafficSnapshot> before = new java.util.ArrayList<>();
+        for (String robot : robots) {
+            before.add(delegate.stateOf(robot));
+        }
+        delegate.clearAllForMapSwitch();
+        var map = maps.activeSnapshot().orElse(null);
+        try {
+            for (String robot : robots) {
+                repository.saveTraffic(new TrafficSnapshot(robot, Set.of(), Set.of(), null, null,
+                        false, false, 0, map == null ? null : map.mapName(),
+                        map == null ? null : map.version()));
+            }
+        } catch (RuntimeException failure) {
+            for (TrafficSnapshot state : before) {
+                delegate.restoreState(state);
+            }
+            throw failure;
+        }
+    }
+    @Override
     public synchronized String dwellOwner(String point) { return delegate.dwellOwner(point); }
     @Override
     public synchronized String dwellSegmentOwner(String segment) { return delegate.dwellSegmentOwner(segment); }

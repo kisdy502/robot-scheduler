@@ -1,6 +1,5 @@
 package com.zioneer.robotscheduler.core.traffic;
 
-import com.zioneer.robotscheduler.core.map.MapActivationConflictException;
 import com.zioneer.robotscheduler.core.repository.InMemoryRobotRuntimeRepository;
 import com.zioneer.robotscheduler.core.testsupport.RecoveryTestMaps;
 import org.junit.jupiter.api.Test;
@@ -64,18 +63,25 @@ class PersistentTrafficRegistryTest {
         assertThat(restarted.tryAcquire("R2", List.of(), Set.of("W0"), Duration.ofMinutes(1))).isFalse();
     }
 
-    // 占用恢复允许加载同版本初始地图，但不能加载另一版本解释旧资源。
+    // 占用恢复允许加载同版本初始地图并保留驻留；版本不符（切图后重启）则丢弃旧占用继续启动——
+    // 旧图资源 ID 在新图无意义，不套用也不拒绝启动，且清理必须落库（重启后行已为空快照）。
     @Test
-    void startupOnlyLoadsTheMapBoundToRecoveredResources() {
+    void startupDropsRecoveredResourcesWhenArchiveMapDiffers() {
         var store = new InMemoryRobotRuntimeRepository();
         new PersistentTrafficRegistry(store, RecoveryTestMaps.loaded()).updateDwell("R1", "W0", null);
         var same = RecoveryTestMaps.archived("v1", 1);
         var recovered = new PersistentTrafficRegistry(store, same);
         same.setActivationBlocked(() -> !recovered.occupationSnapshot().isEmpty());
         assertThat(same.loadFromArchive()).isTrue();
+        assertThat(recovered.dwellOwner("W0")).isEqualTo("R1");
+
         var wrong = RecoveryTestMaps.archived("v2", 1);
-        new PersistentTrafficRegistry(store, wrong);
-        assertThatThrownBy(wrong::loadFromArchive).isInstanceOf(MapActivationConflictException.class);
+        var stale = new PersistentTrafficRegistry(store, wrong);
+        wrong.setStaleRecoveryCleanup(stale::clearAllForMapSwitch);
+        assertThat(wrong.loadFromArchive()).isTrue();
+        assertThat(stale.dwellOwner("W0")).isNull();
+        assertThat(store.findTraffic())
+                .allSatisfy(state -> assertThat(state.dwellWaypointId()).isNull());
     }
 
     // 新预约写盘失败不能返回放行；提交结果不确定时保守隔离候选资源，避免后车在确认前进入。

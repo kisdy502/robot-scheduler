@@ -107,6 +107,19 @@ public interface TrafficRegistry {
     /** 各机器人占用明细（快照/审计）。 */
     Map<String, OccupiedResources> occupationSnapshot();
 
+    /**
+     * 切图门禁：是否存在会阻塞地图切换的占用（任务路线预约 / 停止确认中）。
+     * 静止机器人驻留不算——驻留只是旧图点位 ID 的记账，切图后自动失效，
+     * 位置跟踪会在新图上重新吸附登记；挡驻留只会让空闲机器人卡死切图。
+     */
+    boolean hasBlockingOccupations();
+
+    /**
+     * 切图清理：任务预约、停止确认、驻留全部清空。
+     * 持久化实现必须同步落盘空状态——残留旧图资源 ID 会让重启恢复因地图版本不符而拒绝启动。
+     */
+    void clearAllForMapSwitch();
+
     /** 驻留正本查询，持久化实现也必须向等待诊断和路径执行提供相同语义。 */
     default String dwellOwner(String waypointId) { return null; }
     default String dwellSegmentOwner(String segmentId) { return null; }
