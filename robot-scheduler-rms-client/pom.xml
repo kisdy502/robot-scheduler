@@ -22,12 +22,26 @@
             <artifactId>robot-scheduler-core</artifactId>
         </dependency>
         <dependency>
-            <groupId>org.springframework</groupId>
-            <artifactId>spring-web</artifactId>
-        </dependency>
-        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-autoconfigure</artifactId>
+        </dependency>
+        <!-- RMS HTTP 客户端：Retrofit2 最终稳定线（Java API 完整）+ OkHttp 4.12（稳定维护版）。
+             选型：避开 3.x（Kotlin-first）与 2.9.0+OkHttp 3.14（双 EOL，CVE 停修）；
+             converter 用 jackson 与全项目统一 JSON 栈，不引入 Gson。 -->
+        <dependency>
+            <groupId>com.squareup.retrofit2</groupId>
+            <artifactId>retrofit</artifactId>
+            <version>2.11.0</version>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.retrofit2</groupId>
+            <artifactId>converter-jackson</artifactId>
+            <version>2.11.0</version>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+            <version>4.12.0</version>
         </dependency>
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>

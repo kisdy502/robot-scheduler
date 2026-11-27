@@ -5,7 +5,7 @@ param(
   [int]$IntervalSec = 15
 )
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 
 # 4 个作业点（v3.8.2 workstation）
 $workPoints = @("W1", "W2", "W3", "W4")

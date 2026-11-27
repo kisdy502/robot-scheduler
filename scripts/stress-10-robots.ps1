@@ -5,7 +5,7 @@
 # 停止：New-Item D:\robotscheduler\robot-scheduler\logs\stress-10.stop
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 $logDir = "D:\robotscheduler\robot-scheduler\logs"
 $stopFile = Join-Path $logDir "stress-10.stop"
 if (Test-Path $stopFile) { Remove-Item $stopFile -Force }

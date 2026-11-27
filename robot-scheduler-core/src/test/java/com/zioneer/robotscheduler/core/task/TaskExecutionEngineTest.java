@@ -3,7 +3,9 @@ package com.zioneer.robotscheduler.core.task;
 import com.zioneer.robotscheduler.core.fleet.TaskAssignmentRegistry;
 import com.zioneer.robotscheduler.core.fleet.RobotAvailabilityService;
 import com.zioneer.robotscheduler.core.event.SchedulerEventBus;
+import com.zioneer.robotscheduler.core.fleet.ActivityCommand;
 import com.zioneer.robotscheduler.core.fleet.FleetStateMirror;
+import com.zioneer.robotscheduler.core.fleet.NavigateCommand;
 import com.zioneer.robotscheduler.core.fleet.RobotCmdResult;
 import com.zioneer.robotscheduler.core.fleet.RobotCommandExecutor;
 import com.zioneer.robotscheduler.core.fleet.RobotGateway;
@@ -33,6 +35,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyDouble;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
@@ -86,20 +89,32 @@ class TaskExecutionEngineTest {
     private TaskExecutionEngine engine;
     private RobotCommandExecutor commandExecutor;
 
+    /** navigate mock 命令记录（回执匹配取 cmdId）。 */
+    private final java.util.List<NavigateCommand> issuedNavigations = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** start-activity mock 命令记录（回执匹配取 cmdId）。 */
+    private final java.util.List<ActivityCommand> issuedActivities = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    private int lastNavigateCmdId() {
+        return issuedNavigations.getLast().cmdId();
+    }
+
+    private int lastActivityCmdId() {
+        return issuedActivities.getLast().cmdId();
+    }
+
     // 普通移动接口也要在执行中提供完整路线，终态继续保留同一份审计信息。
     @Test
     void navigationRoute_isPublishedBeforeArrivalAndRetainedOnCompletion() {
         robotReady("R001", 0, 0);
         String task = engine.submit(record("route-visible", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-        ArgumentCaptor<Integer> command = ArgumentCaptor.forClass(Integer.class);
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).navigate(eq("R001"),
-                command.capture(), anyString(), eq(6.0), eq(0.0), anyDouble(), any(), any()));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher, atLeastOnce()).publishEvent(
                 org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
                         && task.equals(state.taskId()) && "underway".equals(state.status())
                         && List.of("WP_A", "WP_B").equals(state.detail().get("route_waypoints")))));
-        completeNavigationAt("R001", command.getValue(), 6, 0);
+        completeNavigationAt("R001", lastNavigateCmdId(), 6, 0);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher, atLeastOnce()).publishEvent(
                 org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
                         && task.equals(state.taskId()) && "completed".equals(state.status())
@@ -112,11 +127,9 @@ class TaskExecutionEngineTest {
         robotReady("R001", 5, 0);
         String task = engine.submit(record("near-target", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-        ArgumentCaptor<Integer> command = ArgumentCaptor.forClass(Integer.class);
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).navigate(eq("R001"),
-                command.capture(), anyString(), eq(6.0), eq(0.0), anyDouble(), any(), any()));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
         assertThat(trafficRegistry.occupiedWaypoints()).contains("WP_B");
-        completeNavigationAt("R001", command.getValue(), 6, 0);
+        completeNavigationAt("R001", lastNavigateCmdId(), 6, 0);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher).publishEvent(
                 org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
                         && task.equals(state.taskId()) && "completed".equals(state.status()))));
@@ -204,8 +217,7 @@ class TaskExecutionEngineTest {
         var record = record("near-slow", "go_to_place", "R001");
         String task = engine.submit(record, "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).navigate(eq("R001"),
-                anyInt(), anyString(), eq(6.0), eq(0.0), anyDouble(), eq(0.1), any()));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && c.target().x() == 6.0 && c.target().y() == 0.0 && c.speedLimit() != null && c.speedLimit() == 0.1)));
         engine.cancel(task, record, "R001", "test cleanup");
     }
 
@@ -222,8 +234,7 @@ class TaskExecutionEngineTest {
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher).publishEvent(
                 org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
                         && task.equals(state.taskId()) && "failed".equals(state.status()))));
-        org.mockito.Mockito.verify(gateway, org.mockito.Mockito.never()).navigate(anyString(), anyInt(),
-                anyString(), anyDouble(), anyDouble(), anyDouble(), any(), any());
+        org.mockito.Mockito.verify(gateway, org.mockito.Mockito.never()).navigate(any());
     }
 
     // 持有者的移动任务在外部作业期间等待，结束后恢复导航；权限身份取顶层字段而非透传参数。
@@ -243,12 +254,10 @@ class TaskExecutionEngineTest {
                 org.mockito.Mockito.verify(publisher).publishEvent(org.mockito.ArgumentMatchers.argThat(
                         (Object e) -> e instanceof TaskStateEvent event && "queued".equals(event.status())
                                 && event.message() != null && event.message().contains("photo"))));
-        org.mockito.Mockito.verify(gateway, org.mockito.Mockito.never()).navigate(anyString(), anyInt(),
-                anyString(), anyDouble(), anyDouble(), anyDouble(), any(), any());
+        org.mockito.Mockito.verify(gateway, org.mockito.Mockito.never()).navigate(any());
         ownershipRegistry.finishOperation("owner", "R001", "photo");
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                org.mockito.Mockito.verify(gateway).navigate(anyString(), anyInt(), anyString(),
-                        anyDouble(), anyDouble(), anyDouble(), any(), any()));
+                org.mockito.Mockito.verify(gateway).navigate(any()));
         engine.cancel(id, record, "R001", "cleanup");
     }
 
@@ -262,7 +271,7 @@ class TaskExecutionEngineTest {
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
                 engine.cancel("missing", record, "R001", "cancel"))
                 .isInstanceOf(com.zioneer.robotscheduler.core.dispatch.SchedulerHttpException.class);
-        org.mockito.Mockito.verify(gateway, org.mockito.Mockito.never()).stop(anyString(), anyInt(), anyInt(), any());
+        org.mockito.Mockito.verify(gateway, org.mockito.Mockito.never()).stop(any());
     }
 
     @BeforeEach
@@ -293,13 +302,17 @@ class TaskExecutionEngineTest {
         engine.navigationTimeoutBaseSeconds = 1;
         engine.segmentConservativeSpeedMps = 1000;
         engine.actionTimeoutDefaultSeconds = 3;
-        // 机器人就绪（在线、可派发、在图上 WP_A 附近）
-        lenient().when(gateway.navigate(anyString(), anyInt(), anyString(), anyDouble(), anyDouble(),
-                anyDouble(), any(), any())).thenReturn(RobotCmdResult.SUCCESS);
-        lenient().when(gateway.startActivity(anyString(), anyInt(), anyString(), any(), any()))
-                .thenReturn(RobotCmdResult.SUCCESS);
+        // 机器人就绪（在线、可派发、在图上 WP_A 附近）；navigate/startActivity 桩同时记录命令
+        lenient().when(gateway.navigate(any())).thenAnswer(call -> {
+            issuedNavigations.add((NavigateCommand) call.getArgument(0));
+            return RobotCmdResult.SUCCESS;
+        });
+        lenient().when(gateway.startActivity(any())).thenAnswer(call -> {
+            issuedActivities.add((ActivityCommand) call.getArgument(0));
+            return RobotCmdResult.SUCCESS;
+        });
         lenient().when(gateway.ackCompletion(anyString(), anyString())).thenReturn(RobotCmdResult.SUCCESS);
-        lenient().when(gateway.stop(anyString(), anyInt(), anyInt(), any())).thenReturn(RobotCmdResult.SUCCESS);
+        lenient().when(gateway.stop(any())).thenReturn(RobotCmdResult.SUCCESS);
     }
 
     private void robotReady(String robotCode, double x, double y) {
@@ -375,15 +388,13 @@ class TaskExecutionEngineTest {
         robotReady("R001", 0, 0);
         engine.submit(record("bound-map", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-        ArgumentCaptor<Integer> command = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), command.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), eq(1.0), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0 && c.speedLimit() != null && c.speedLimit() == 1.0)));
         String v2 = SIMPLE_MAP.replace("v1", "v2").replace("[6, 0, 0]", "[60, 0, 0]");
         try {
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> mapManager.activateFromJson(v2, null, null))
                     .isInstanceOf(com.zioneer.robotscheduler.core.map.MapActivationConflictException.class);
-            completeNavigationAt("R001", command.getValue(), 6, 0);
+            completeNavigationAt("R001", lastNavigateCmdId(), 6, 0);
             assertThat(terminalEntered.await(5, TimeUnit.SECONDS)).isTrue();
             // 终态发布前任务已从状态表移除，执行线程尚未退出，地图仍应被保护。
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> mapManager.activateFromJson(v2, null, null))
@@ -420,10 +431,10 @@ class TaskExecutionEngineTest {
         robotReady("R001", 0, 0);
         engine.submit(record("speed-zone", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-        ArgumentCaptor<Integer> command = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), command.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), eq(expected), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName())
+                        && c.target().x() == 6.0 && c.target().y() == 0.0
+                        && c.speedLimit() != null && c.speedLimit() == expected)));
         // 测试保守速度设置为 1000m/s；限速预算必须阻止约 1s 后提前失败。
         ArgumentCaptor<TaskStateEvent> speedEvents = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().during(2, TimeUnit.SECONDS).atMost(4, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -432,13 +443,15 @@ class TaskExecutionEngineTest {
         });
         if (retry) {
             commandExecutor.onCompletedCommands("R001", List.of(Map.of(
-                    "cmd_id", String.valueOf(command.getValue()), "status", "REJECTED",
+                    "cmd_id", String.valueOf(lastNavigateCmdId()), "status", "REJECTED",
                     "message", "BODY_ADD_TASK_REJECTED", "id", "busy")));
             await().atMost(6, TimeUnit.SECONDS).untilAsserted(() ->
-                    verify(gateway, org.mockito.Mockito.times(2)).navigate(eq("R001"), command.capture(),
-                            eq("F1"), eq(6.0), eq(0.0), eq(0.0), eq(expected), any()));
+                    verify(gateway, org.mockito.Mockito.times(2)).navigate(argThat(c ->
+                            "R001".equals(c.robotCode()) && "F1".equals(c.mapName())
+                                    && c.target().x() == 6.0 && c.target().y() == 0.0
+                                    && c.speedLimit() != null && c.speedLimit() == expected)));
         }
-        completeNavigationAt("R001", command.getValue(), 6, 0);
+        completeNavigationAt("R001", lastNavigateCmdId(), 6, 0);
     }
 
     // 途经点被他人驻留致路线全部被过滤：登记真实等待意图（不下发导航）；取消后等待清空
@@ -456,8 +469,7 @@ class TaskExecutionEngineTest {
             assertThat(blocking.get(0).robotCode()).isEqualTo("blocking-robot");
             assertThat(blocking.get(0).waypointIds()).contains("WP_M");
         });
-        verify(gateway, org.mockito.Mockito.never()).navigate(eq("R001"), anyInt(), anyString(),
-                anyDouble(), anyDouble(), anyDouble(), any(), any());
+        verify(gateway, org.mockito.Mockito.never()).navigate(argThat(c -> "R001".equals(c.robotCode())));
         three.cancel(task, record, "R001", "test");
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> assertThat(waitIntents.snapshot()).isEmpty());
     }
@@ -469,15 +481,11 @@ class TaskExecutionEngineTest {
         engine.submit(record("standby-missing", "quality_inspection", "R001"), "R001",
                 new TaskGoal("quality_inspection", null, "WP_B", "quality_inspection", null,
                         "missing-parking", Map.of()));
-        ArgumentCaptor<Integer> nav = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), nav.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), any(), any()));
-        completeNavigationAt("R001", nav.getValue(), 6, 0);
-        ArgumentCaptor<Integer> action = ArgumentCaptor.forClass(Integer.class);
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).startActivity(
-                eq("R001"), action.capture(), eq("quality_inspection"), any(), any()));
-        injectCompletion("R001", action.getValue(), "COMPLETED");
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
+        completeNavigationAt("R001", lastNavigateCmdId(), 6, 0);
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).startActivity(argThat(c -> "R001".equals(c.robotCode()) && "quality_inspection".equals(c.activity()))));
+        injectCompletion("R001", lastActivityCmdId(), "COMPLETED");
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
             verify(publisher, atLeastOnce()).publishEvent(events.capture());
@@ -504,8 +512,7 @@ class TaskExecutionEngineTest {
                     && event.message().contains("静态拓扑"));
         });
         assertThat(waitIntents.snapshot()).isEmpty();
-        verify(gateway, org.mockito.Mockito.never()).navigate(eq("R001"), anyInt(), anyString(),
-                anyDouble(), anyDouble(), anyDouble(), any(), any());
+        verify(gateway, org.mockito.Mockito.never()).navigate(argThat(c -> "R001".equals(c.robotCode())));
     }
 
     // 段前复检拦截：第二段目标点被驻留则原地等待不发车，驻留解除后放行并完成
@@ -518,17 +525,14 @@ class TaskExecutionEngineTest {
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
 
         // 第 1 段（A->M，目标 x=3）已下发；完成前把 B 登记为 R002 驻留
-        ArgumentCaptor<Integer> cmd1 = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), cmd1.capture(), eq("F1"), eq(3.0),
-                        eq(0.0), eq(0.0), anyDouble(), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 3.0 && c.target().y() == 0.0)));
         trafficRegistry.updateDwell("R002", "WP_B", null);
-        completeNavigationAt("R001", cmd1.getValue(), 3.0, 0.0);
+        completeNavigationAt("R001", lastNavigateCmdId(), 3.0, 0.0);
 
         // 第 2 段（M->B）被段前复检拦住：等待期间不允许出现对 B 的 navigate
         await().during(2, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway, org.mockito.Mockito.never()).navigate(eq("R001"), anyInt(),
-                        eq("F1"), eq(6.0), eq(0.0), eq(0.0), anyDouble(), any()));
+                verify(gateway, org.mockito.Mockito.never()).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
 
         await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> {
             var blocked = waitIntents.blockers("R001", trafficRegistry.occupationSnapshot());
@@ -538,12 +542,10 @@ class TaskExecutionEngineTest {
         });
         // 驻留解除 → 第 2 段放行 → 任务完成
         trafficRegistry.updateDwell("R002", null, null);
-        ArgumentCaptor<Integer> cmd2 = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), cmd2.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), anyDouble(), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
         assertThat(waitIntents.snapshot()).isEmpty();
-        completeNavigationAt("R001", cmd2.getValue(), 6.0, 0.0);
+        completeNavigationAt("R001", lastNavigateCmdId(), 6.0, 0.0);
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
             verify(publisher, atLeastOnce()).publishEvent(events.capture());
@@ -560,19 +562,15 @@ class TaskExecutionEngineTest {
         robotReady("R002", 5.5, 0.0);
         engine3.submit(record("task-hold", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-
-        ArgumentCaptor<Integer> cmd1 = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), cmd1.capture(), eq("F1"), eq(3.0),
-                        eq(0.0), eq(0.0), anyDouble(), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 3.0 && c.target().y() == 0.0)));
         // R1 卡在第一段（不回执）→ 路线租约持续持有 M；R2 此时对 M 下任务
         engine3.submit(record("task-cross", "go_to_place", "R002"), "R002",
                 new TaskGoal("go_to_place", null, "WP_M", null, null, Map.of()));
 
         // R2 必须停在交通等待：不允许对 R002 下发任何 navigate
         await().during(3, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway, org.mockito.Mockito.never()).navigate(eq("R002"), anyInt(),
-                        anyString(), anyDouble(), anyDouble(), anyDouble(), any(), any()));
+                verify(gateway, org.mockito.Mockito.never()).navigate(argThat(c -> "R002".equals(c.robotCode()))));
         // R2 等待事件可见（交通等待中）
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         verify(publisher, atLeastOnce()).publishEvent(events.capture());
@@ -592,28 +590,21 @@ class TaskExecutionEngineTest {
                         "WP_M", Map.of("action_timeout_seconds", 3)));
 
         // 主导航两段：A->M, M->B
-        ArgumentCaptor<Integer> nav1 = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), nav1.capture(), eq("F1"), eq(3.0),
-                        eq(0.0), eq(0.0), any(), any()));
-        completeNavigationAt("R001", nav1.getValue(), 3.0, 0.0);
-        ArgumentCaptor<Integer> nav2 = ArgumentCaptor.forClass(Integer.class);
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 3.0 && c.target().y() == 0.0)));
+        completeNavigationAt("R001", lastNavigateCmdId(), 3.0, 0.0);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), nav2.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), any(), any()));
-        completeNavigationAt("R001", nav2.getValue(), 6.0, 0.0);
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
+        completeNavigationAt("R001", lastNavigateCmdId(), 6.0, 0.0);
 
         // 质检动作完成 → 停靠导航 B->M
-        ArgumentCaptor<Integer> act = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).startActivity(eq("R001"), act.capture(), eq("quality_inspection"), any(), any()));
-        injectCompletion("R001", act.getValue(), "COMPLETED");
+                verify(gateway).startActivity(argThat(c -> "R001".equals(c.robotCode()) && "quality_inspection".equals(c.activity()))));
+        injectCompletion("R001", lastActivityCmdId(), "COMPLETED");
         // 停靠导航 B->M（x=3.0 第二次出现：主路线第一段 A->M 也是 3.0，取最后一帧）
-        ArgumentCaptor<Integer> nav3 = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway, org.mockito.Mockito.times(2)).navigate(eq("R001"), nav3.capture(),
-                        eq("F1"), eq(3.0), eq(0.0), eq(0.0), any(), any()));
-        completeNavigationAt("R001", nav3.getAllValues().getLast(), 3.0, 0.0);
+                verify(gateway, org.mockito.Mockito.times(2)).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 3.0 && c.target().y() == 0.0)));
+        completeNavigationAt("R001", lastNavigateCmdId(), 3.0, 0.0);
         // R1 任务完成（含停靠）
         ArgumentCaptor<TaskStateEvent> done = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -626,8 +617,7 @@ class TaskExecutionEngineTest {
         engine3.submit(record("task-grab", "go_to_place", "R002"), "R002",
                 new TaskGoal("go_to_place", null, "WP_M", null, null, Map.of()));
         await().during(2, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway, org.mockito.Mockito.never()).navigate(eq("R002"), anyInt(),
-                        anyString(), anyDouble(), anyDouble(), anyDouble(), any(), any()));
+                verify(gateway, org.mockito.Mockito.never()).navigate(argThat(c -> "R002".equals(c.robotCode()))));
     }
 
     // 路段中间起步（回头路修复）：机器人更靠近近端点 A，但目标在远端方向——
@@ -641,16 +631,13 @@ class TaskExecutionEngineTest {
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
 
         // 选中 M 起步：路线 [M, B]，首个导航目标直接是 x=20（旧逻辑选近端 A → 先发 x=10 走回头路）
-        ArgumentCaptor<Integer> command = ArgumentCaptor.forClass(Integer.class);
-        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).navigate(eq("R001"),
-                command.capture(), eq("F1"), eq(20.0), eq(0.0), eq(0.0), anyDouble(), any()));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 20.0 && c.target().y() == 0.0)));
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher, atLeastOnce()).publishEvent(
                 org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
                         && task.equals(state.taskId()) && "underway".equals(state.status())
                         && List.of("WP_M", "WP_B").equals(state.detail().get("route_waypoints")))));
-        verify(gateway, org.mockito.Mockito.never()).navigate(eq("R001"), anyInt(), anyString(),
-                eq(10.0), anyDouble(), anyDouble(), anyDouble(), any());
-        completeNavigationAt("R001", command.getValue(), 20, 0);
+        verify(gateway, org.mockito.Mockito.never()).navigate(argThat(c -> "R001".equals(c.robotCode()) && c.target().x() == 10.0));
+        completeNavigationAt("R001", lastNavigateCmdId(), 20, 0);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher, atLeastOnce()).publishEvent(
                 org.mockito.ArgumentMatchers.argThat((Object event) -> event instanceof TaskStateEvent state
                         && task.equals(state.taskId()) && "completed".equals(state.status()))));
@@ -797,10 +784,8 @@ class TaskExecutionEngineTest {
                         null, Map.of()));
 
         // 应导航去改派后的 C2（(3,4)），而非被占的 C1
-        ArgumentCaptor<Integer> cmdIdCaptor = ArgumentCaptor.forClass(Integer.class);
         await().atMost(6, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), cmdIdCaptor.capture(), eq("F1"), eq(3.0),
-                        eq(4.0), eq(0.0), anyDouble(), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 3.0 && c.target().y() == 4.0)));
         // 且有改派事件
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(6, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -858,9 +843,7 @@ class TaskExecutionEngineTest {
         });
         // 全程不得下发 start-activity（本体自充，重复下发会被拒）
         verify(gateway, org.mockito.Mockito.never())
-                .startActivity(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyInt(),
-                        org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any(),
-                        org.mockito.ArgumentMatchers.any());
+                .startActivity(any());
     }
 
     // 本体在非充电点提前自充：止损——停本体任务 + 快速失败报“提前充电”，不进 1h 充电等待
@@ -895,8 +878,7 @@ class TaskExecutionEngineTest {
         });
         // 止损必须停掉本体任务（假充电状态卡死机器人）
         verify(gateway, org.mockito.Mockito.atLeastOnce())
-                .stop(eq("R001"), org.mockito.ArgumentMatchers.anyInt(),
-                        org.mockito.ArgumentMatchers.anyInt(), isNull());
+                .stop(argThat(cmd -> "R001".equals(cmd.robotCode()) && cmd.bodyTaskId() == null));
     }
 
     // go_to_place 基本闭环：目标点坐标原样透传下发导航，收到完成回执后任务 completed
@@ -908,11 +890,9 @@ class TaskExecutionEngineTest {
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
 
         // 目标点坐标原样透传（WP_B = (6,0)，theta=0）
-        ArgumentCaptor<Integer> cmdIdCaptor = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), cmdIdCaptor.capture(), eq("F1"), eq(6.0), eq(0.0),
-                        eq(0.0), anyDouble(), any()));
-        completeNavigationAt("R001", cmdIdCaptor.getValue(), 6.0, 0.0);
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
+        completeNavigationAt("R001", lastNavigateCmdId(), 6.0, 0.0);
 
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -931,11 +911,9 @@ class TaskExecutionEngineTest {
         robotReady("R001", 0.5, 0.0);
         engine.submit(record("arrival-missed", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-        ArgumentCaptor<Integer> command = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), command.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), anyDouble(), any()));
-        completeNavigationAt("R001", command.getValue(), 6.0 - deviation, 0.0);
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
+        completeNavigationAt("R001", lastNavigateCmdId(), 6.0 - deviation, 0.0);
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
             verify(publisher, atLeastOnce()).publishEvent(events.capture());
@@ -953,11 +931,9 @@ class TaskExecutionEngineTest {
         robotReady("R001", 0.5, 0.0);
         engine.submit(record("arrival-ok", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-        ArgumentCaptor<Integer> command = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), command.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), anyDouble(), any()));
-        completeNavigationAt("R001", command.getValue(), 6.0 - deviation, 0.0);
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
+        completeNavigationAt("R001", lastNavigateCmdId(), 6.0 - deviation, 0.0);
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
             verify(publisher, atLeastOnce()).publishEvent(events.capture());
@@ -973,10 +949,8 @@ class TaskExecutionEngineTest {
         robotReady("R001", 0.5, 0.0);
         engine.submit(record("arrival-invalid", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-        ArgumentCaptor<Integer> command = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), command.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), anyDouble(), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
         var snapshot = fleetStateMirror.list().getFirst();
         snapshot.setX("nan".equals(invalid) ? Double.NaN : 6.0);
         snapshot.setY(0);
@@ -984,7 +958,7 @@ class TaskExecutionEngineTest {
         snapshot.setOnline(!"offline".equals(invalid));
         snapshot.setPositionValid(!"noCoordinates".equals(invalid));
         if ("missing".equals(invalid)) fleetStateMirror.clear();
-        injectCompletion("R001", command.getValue(), "COMPLETED");
+        injectCompletion("R001", lastNavigateCmdId(), "COMPLETED");
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
             verify(publisher, atLeastOnce()).publishEvent(events.capture());
@@ -999,13 +973,10 @@ class TaskExecutionEngineTest {
         robotReady("R001", 0.5, 0.0);
         engine.submit(record("task-mm", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-
-        ArgumentCaptor<Integer> cmdIdCaptor = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), cmdIdCaptor.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), anyDouble(), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
         // 完成回执但位置始终停在原地，实际距目标 5.5m。
-        completeNavigationAt("R001", cmdIdCaptor.getValue(), 0.5, 0.0);
+        completeNavigationAt("R001", lastNavigateCmdId(), 0.5, 0.0);
 
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -1024,17 +995,14 @@ class TaskExecutionEngineTest {
         robotReady("R001", 0.5, 0.0);
         engine.submit(record("task-mm-lag", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-
-        ArgumentCaptor<Integer> cmdIdCaptor = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), cmdIdCaptor.capture(), eq("F1"), eq(6.0),
-                        eq(0.0), eq(0.0), anyDouble(), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
         // 回执先到，位置滞后 0.5m：信任回执直接完成。
         var snapshot = fleetStateMirror.list().getFirst();
         snapshot.setX(6.0 - 0.5);
         snapshot.setY(0);
         snapshot.setUpdatedAtMillis(System.currentTimeMillis());
-        injectCompletion("R001", cmdIdCaptor.getValue(), "COMPLETED");
+        injectCompletion("R001", lastNavigateCmdId(), "COMPLETED");
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
             verify(publisher, atLeastOnce()).publishEvent(events.capture());
@@ -1050,12 +1018,9 @@ class TaskExecutionEngineTest {
         engine.submit(record("task-2", "pause_task", "R001"), "R001",
                 new TaskGoal("pause_task", null, null, "pause_task", "tf-1",
                         Map.of("action_timeout_seconds", 5)));
-
-        ArgumentCaptor<Integer> cmdIdCaptor = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).startActivity(eq("R001"), cmdIdCaptor.capture(), eq("pause_task"),
-                        eq("tf-1"), any()));
-        injectCompletion("R001", cmdIdCaptor.getValue(), "COMPLETED");
+                verify(gateway).startActivity(argThat(c -> "R001".equals(c.robotCode()) && "pause_task".equals(c.activity()) && "tf-1".equals(c.label()))));
+        injectCompletion("R001", lastActivityCmdId(), "COMPLETED");
 
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -1072,12 +1037,9 @@ class TaskExecutionEngineTest {
 
         engine.submit(record("task-3", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
-
-        ArgumentCaptor<Integer> cmdIdCaptor = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), cmdIdCaptor.capture(), anyString(), anyDouble(),
-                        anyDouble(), anyDouble(), any(), any()));
-        injectCompletion("R001", cmdIdCaptor.getValue(), "FAILED");
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()))));
+        injectCompletion("R001", lastNavigateCmdId(), "FAILED");
 
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
@@ -1089,7 +1051,7 @@ class TaskExecutionEngineTest {
         await().atMost(3, TimeUnit.SECONDS).untilAsserted(() -> {
             assertThat(trafficRegistry.isAwaitingStop("R001")).isTrue();
             assertThat(trafficRegistry.occupiedSegments()).isNotEmpty();
-            verify(gateway).stop(eq("R001"), anyInt(), anyInt(), isNull());
+            verify(gateway).stop(argThat(cmd -> "R001".equals(cmd.robotCode())));
         });
     }
 
@@ -1110,7 +1072,7 @@ class TaskExecutionEngineTest {
         assertThat(trafficRegistry.isAwaitingStop("R001")).isTrue();
         assertThat(trafficRegistry.occupiedSegments()).isNotEmpty();
         assertThat(fleetStateMirror.list().get(0).isDispatchable()).isFalse();
-        verify(gateway).stop(eq("R001"), anyInt(), anyInt(), isNull());
+        verify(gateway).stop(argThat(cmd -> "R001".equals(cmd.robotCode())));
     }
 
     // 机器人未就绪上报：等待就绪超时（2s）后任务直接 failed
@@ -1137,23 +1099,20 @@ class TaskExecutionEngineTest {
         String task = engine.submit(first, "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).navigate(eq("R001"), anyInt(), eq("F1"), eq(6.0), eq(0.0), eq(0.0), any(), any()));
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
         engine.cancel(task, first, "R001", "operator");
         assertThat(trafficRegistry.isAwaitingStop("R001")).isTrue();
         assertThat(trafficRegistry.occupiedSegments()).isNotEmpty();
         engine.submit(record("next-nav", "go_to_place", "R001"), "R001",
                 new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
         await().during(1, TimeUnit.SECONDS).atMost(3, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway, org.mockito.Mockito.times(1)).navigate(eq("R001"), anyInt(), eq("F1"),
-                        eq(6.0), eq(0.0), eq(0.0), any(), any()));
+                verify(gateway, org.mockito.Mockito.times(1)).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
         // FleetManager 的三帧确认由车队测试覆盖；此处验证确认完成后任务可继续。
         assertThat(trafficRegistry.confirmStopped("R001", "WP_A", null)).isTrue();
         robotReady("R001", 0, 0);
-        ArgumentCaptor<Integer> resumed = ArgumentCaptor.forClass(Integer.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway, org.mockito.Mockito.times(2)).navigate(eq("R001"), resumed.capture(), eq("F1"),
-                        eq(6.0), eq(0.0), eq(0.0), any(), any()));
-        completeNavigationAt("R001", resumed.getValue(), 6, 0);
+                verify(gateway, org.mockito.Mockito.times(2)).navigate(argThat(c -> "R001".equals(c.robotCode()) && "F1".equals(c.mapName()) && c.target().x() == 6.0 && c.target().y() == 0.0)));
+        completeNavigationAt("R001", lastNavigateCmdId(), 6, 0);
     }
 
     // 执行中任务取消（fork 语义）：对机器人发 stop，任务发布 completed + 取消标记
@@ -1167,13 +1126,13 @@ class TaskExecutionEngineTest {
 
         // 等 underway（动作命令已下发）
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).startActivity(eq("R001"), anyInt(), eq("pause_task"), anyString(), any()));
+                verify(gateway).startActivity(argThat(c -> "R001".equals(c.robotCode()) && "pause_task".equals(c.activity()))));
 
         boolean canceled = engine.cancel(kernelTaskId, taskRecord, "R001", "operator");
 
         assertThat(canceled).isTrue();
         // stop 不带 body_task_id（实测契约：带未知 task_id 被 RMS 拒 10000，会残留注册表）
-        verify(gateway).stop(eq("R001"), anyInt(), anyInt(), org.mockito.ArgumentMatchers.isNull());
+        verify(gateway).stop(argThat(cmd -> "R001".equals(cmd.robotCode()) && cmd.bodyTaskId() == null));
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
             verify(publisher, atLeastOnce()).publishEvent(events.capture());
@@ -1192,7 +1151,7 @@ class TaskExecutionEngineTest {
                 new TaskGoal("pause_task", null, null, "pause_task", "tf-first",
                         Map.of("action_timeout_seconds", 30)));
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
-                verify(gateway).startActivity(eq("R001"), anyInt(), eq("pause_task"), eq("tf-first"), any()));
+                verify(gateway).startActivity(argThat(c -> "R001".equals(c.robotCode()) && "pause_task".equals(c.activity()) && "tf-first".equals(c.label()))));
 
         TaskRecord second = record("task-second", "pause_task", "R001");
         String secondTaskId = engine.submit(second, "R001",
@@ -1219,7 +1178,7 @@ class TaskExecutionEngineTest {
         boolean canceled = engine.cancel("charge.unknown", orphan, "R001", "restart orphan");
 
         assertThat(canceled).isTrue();
-        verify(gateway).stop(eq("R001"), anyInt(), anyInt(), org.mockito.ArgumentMatchers.isNull());
+        verify(gateway).stop(argThat(cmd -> "R001".equals(cmd.robotCode()) && cmd.bodyTaskId() == null));
         ArgumentCaptor<TaskStateEvent> events = ArgumentCaptor.forClass(TaskStateEvent.class);
         await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> {
             verify(publisher, atLeastOnce()).publishEvent(events.capture());

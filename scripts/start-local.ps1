@@ -1,4 +1,4 @@
-$env:SERVER_PORT = "8091"
+﻿$env:SERVER_PORT = "8877"
 $env:DB_HOST = "127.0.0.1"
 $env:DB_PORT = "55432"
 $env:DB_NAME = "scheduler_service"

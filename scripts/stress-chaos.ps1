@@ -1,9 +1,9 @@
-# 混沌压测：满图随机深点 + 同点竞争追逐 + 随机取消 + 自动分配混合 + 低电返充
+﻿# 混沌压测：满图随机深点 + 同点竞争追逐 + 随机取消 + 自动分配混合 + 低电返充
 # 目标：触发死锁/对向冲突/交通管制等待/取消链路异常，暴露深水区 bug
 # 停止：New-Item D:\robotscheduler\robot-scheduler\logs\chaos.stop
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 $logDir = "D:\robotscheduler\robot-scheduler\logs"
 $stopFile = Join-Path $logDir "chaos.stop"
 if (Test-Path $stopFile) { Remove-Item $stopFile -Force }

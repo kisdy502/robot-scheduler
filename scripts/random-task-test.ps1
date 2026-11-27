@@ -25,7 +25,7 @@ function Pick($arr) { $arr | Get-Random }
 function Dispatch($body) {
   try {
     $json = $body | ConvertTo-Json -Depth 5
-    $res = Invoke-RestMethod -Uri "http://localhost:8091/api/v1/scheduler/dispatch_task" `
+    $res = Invoke-RestMethod -Uri "http://localhost:8877/api/v1/scheduler/dispatch_task" `
       -Method Post -Body ([System.Text.Encoding]::UTF8.GetBytes($json)) `
       -ContentType "application/json" -TimeoutSec 10
     if ($res.status -eq 0) {

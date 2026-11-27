@@ -1,10 +1,10 @@
-# 部署 20 台 map1027S mock 机器人（配合 stress-10-robots.ps1 零空闲压测）
+﻿# 部署 20 台 map1027S mock 机器人（配合 stress-10-robots.ps1 零空闲压测）
 # 点位动态取自调度当前激活地图（非充电/电梯点均匀分布，保证在图可吸附）
 # 电量：2 台低电（18%，触发充电任务链路），其余 85-95%
 # 停止：taskkill 全部 qcrobotmock 进程
 $jar = "D:\workspace\qc-robot\qcrobotmock_new\target\qcrobotmock-0.0.1-SNAPSHOT.jar"
 $config = "D:\robotscheduler\robot-scheduler\scripts\sim-robot-config.yml"
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 $logDir = "D:\robotscheduler\robot-scheduler\logs"
 
 # 1. 当前地图点位

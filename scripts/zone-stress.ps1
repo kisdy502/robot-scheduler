@@ -1,10 +1,10 @@
-# Zone-based stress: map split into 4 quadrants; each robot works ONLY in its zone
+﻿# Zone-based stress: map split into 4 quadrants; each robot works ONLY in its zone
 # - QC tasks: random workstation in robot's zone; standby = nearest non-workstation point in zone
 # - Charge: nearest charger to robot's current position (chargers may be centralized)
 # - Stop: New-Item logs\zone.stop
 $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 $logDir = "D:\robotscheduler\robot-scheduler\logs"
 $stopFile = Join-Path $logDir "zone.stop"
 if (Test-Path $stopFile) { Remove-Item $stopFile -Force }

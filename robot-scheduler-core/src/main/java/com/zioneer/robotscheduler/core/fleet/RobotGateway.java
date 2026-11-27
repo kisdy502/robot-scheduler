@@ -3,49 +3,33 @@ package com.zioneer.robotscheduler.core.fleet;
 import java.util.Map;
 
 /**
- * 机器人命令网关端口（对齐原 fleet adapter 的 RobotAPI：8 端点语义收敛为 5 个命令 + 1 个回执确认）。
+ * 机器人命令网关端口（对齐原 fleet adapter 的 RobotAPI：8 端点收敛为 5 命令 + 1 回执确认）。
  *
- * <p>实现由 rms-client 模块提供（HTTP）或 Mock 提供（联调/契约测试）。
- * 命令重试、每机器人串行、generation 取消等执行策略在 core 的命令执行器内统一处理，
+ * <p>实现放 rms-client 模块（HTTP）与 Mock 提供（本地开发/契约测试用）；
+ * 命令重试、每机器人串行、generation 取消等执行策略在 core 命令执行器统一处理，
  * 实现类只保证单次调用的超时与三态映射。</p>
+ *
+ * <p>参数一律命令 bean（{@link NavigateCommand} 等）：接口签名稳定，字段演进只改 bean 定义。</p>
  */
 public interface RobotGateway {
 
     /**
-     * 导航命令：目标点坐标原样透传（拓扑坐标，由 RMS/机器人完成实际导航）。
-     *
-     * @param cmdId      命令序号（每机器人递增）
-     * @param mapName    目标地图
-     * @param x          目标 x（拓扑坐标）
-     * @param y          目标 y
-     * @param yaw        目标朝向（弧度）
-     * @param speedLimit 限速（m/s，可为空）
-     * @param description 附加描述（业务上下文，透传 RMS）
+     * 导航命令：目标点坐标原样透传给机器人本体（导航由 RMS/机器人自主完成）。
+     * speedLimit（m/s）为空不限速；description 仅对账字段（禁止模板字段，真机强校验拒绝）。
      */
-    RobotCmdResult navigate(String robotCode, int cmdId, String mapName,
-                            double x, double y, double yaw, Double speedLimit, Map<String, Object> description);
+    RobotCmdResult navigate(NavigateCommand command);
 
-    /**
-     * 业务动作：dock/quality_inspection/charge/swap_battery 等。
-     *
-     * @return 结果；RMS 返回 path 覆写信息通过 {@link #lastActivityResult} 获取
-     */
-    RobotCmdResult startActivity(String robotCode, int cmdId, String activity, String label,
-                                 Map<String, Object> description);
+    /** 业务动作命令：dock/quality_inspection/charge/swap_battery 等。 */
+    RobotCmdResult startActivity(ActivityCommand command);
 
-    /**
-     * 停止命令（取消停机）。
-     *
-     * @param bodyTaskId 业务任务 ID（RMS 契约：stop 需要定位机器人当前活动任务）
-     */
-    RobotCmdResult stop(String robotCode, int runningCmdId, int stopCmdId, String bodyTaskId);
+    /** 停止命令（取消/止损）。 */
+    RobotCmdResult stop(StopCommand command);
 
-    /**
-     * 暂停/恢复业务任务（pause-task / resume-task）。
-     */
-    RobotCmdResult pauseTask(String robotCode, int cmdId, Map<String, Object> params);
+    /** 暂停业务任务（pause-task）。 */
+    RobotCmdResult pauseTask(TaskControlCommand command);
 
-    RobotCmdResult resumeTask(String robotCode, int cmdId, Map<String, Object> params);
+    /** 恢复业务任务（resume-task）。 */
+    RobotCmdResult resumeTask(TaskControlCommand command);
 
     /**
      * 确认完成回执（completions/{id}/ack），防止 RMS 重复推送。
@@ -53,7 +37,7 @@ public interface RobotGateway {
     RobotCmdResult ackCompletion(String robotCode, String completionId);
 
     /**
-     * 最近一次 start-activity 的附加结果（如 RMS 返回的 path 覆写），无则返回空 map。
+     * 最近一次 start-activity 的附加结果（如 RMS 返回的 path 覆写数据），无则返回空 map。
      */
     default Map<String, Object> lastActivityResult(String robotCode) {
         return Map.of();

@@ -19,7 +19,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.mockito.Mockito;
-import org.springframework.web.client.RestClient;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -56,8 +55,7 @@ class LiveRmsIntegrationTest {
         RobotManagementProperties properties = new RobotManagementProperties();
         properties.setBaseUrl(RMS_BASE_URL);
         properties.setFleetName(FLEET);
-        client = new HttpRobotManagementClient(properties,
-                RestClient.builder(), new ObjectMapper());
+        client = new HttpRobotManagementClient(properties, new ObjectMapper());
         stateSource = new RmsRobotStateSource(client, properties);
 
         MapArchiveRepository archiveRepository = Mockito.mock(MapArchiveRepository.class);

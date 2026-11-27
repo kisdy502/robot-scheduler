@@ -100,8 +100,7 @@ class FleetManagerTest {
         fleetManager.sweepStaleRobots();
         assertThat(trafficRegistry.occupiedSegments()).contains("future-route");
         assertThat(trafficRegistry.occupiedWaypoints()).contains("WP_A");
-        org.mockito.Mockito.when(stateGateway.stop(anyString(), org.mockito.ArgumentMatchers.anyInt(),
-                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.isNull()))
+        org.mockito.Mockito.when(stateGateway.stop(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(RobotCmdResult.SUCCESS);
         // 恢复第一帧触发 stop；请求送达本身不能解除占用。
         fleetManager.onStateTick(List.of(frame("R001", 3, 0, 80.0, "F1")));
@@ -138,16 +137,14 @@ class FleetManagerTest {
         mapManager.activateFromJson(SIMPLE_MAP, null, null);
         trafficRegistry.tryAcquire("R001", List.of("future-route"), java.util.Set.of("WP_B"), Duration.ofMinutes(1));
         trafficRegistry.retainUntilStopped("R001", "timeout");
-        org.mockito.Mockito.when(stateGateway.stop(anyString(), org.mockito.ArgumentMatchers.anyInt(),
-                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.isNull()))
+        org.mockito.Mockito.when(stateGateway.stop(org.mockito.ArgumentMatchers.any()))
                 .thenReturn(RobotCmdResult.IMPOSSIBLE);
         for (int i = 0; i < 5; i++) fleetManager.onStateTick(List.of(frame("R001", 3, 0, 80.0, "F1")));
         assertThat(trafficRegistry.isAwaitingStop("R001")).isTrue();
         assertThat(trafficRegistry.occupiedSegments()).contains("future-route");
         assertThat(mirror.list().get(0).isDispatchable()).isFalse();
-        org.mockito.Mockito.verify(stateGateway, org.mockito.Mockito.times(1)).stop(anyString(),
-                org.mockito.ArgumentMatchers.anyInt(), org.mockito.ArgumentMatchers.anyInt(),
-                org.mockito.ArgumentMatchers.isNull());
+        org.mockito.Mockito.verify(stateGateway, org.mockito.Mockito.times(1))
+                .stop(org.mockito.ArgumentMatchers.any());
     }
 
     // 在线空闲机器人状态帧：镜像更新基础字段，推导 mode=idle 且可派发

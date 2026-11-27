@@ -11,5 +11,5 @@ WORKDIR /app
 RUN addgroup -S app && adduser -S app -G app && mkdir -p /app/logs && chown -R app:app /app
 COPY --from=build /build/robot-scheduler-boot/target/*.jar /app/robot-scheduler.jar
 USER app
-EXPOSE 8090
+EXPOSE 8877
 ENTRYPOINT ["sh", "-c", "java $JAVA_OPTS -jar /app/robot-scheduler.jar"]

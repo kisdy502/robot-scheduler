@@ -1,7 +1,7 @@
 ﻿# 地图包上传脚本：解包 zip → 自动识别三件套 → multipart 上传到调度并激活
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File upload-map.ps1 -ZipPath C:\Users\think\Downloads\map1111SK.zip
-#   可选 -Scheduler http://127.0.0.1:8091
+#   可选 -Scheduler http://127.0.0.1:8877
 # 包内识别规则：
 #   元数据 = 含 "mapInfo" 字段的 .json（必需要有，否则报错）
 #   图片   = 优先 .png，其次 .pgm（可选；仅前端背景图用）
@@ -10,7 +10,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [string]$ZipPath,
-    [string]$Scheduler = "http://127.0.0.1:8091"
+    [string]$Scheduler = "http://127.0.0.1:8877"
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,7 +43,7 @@ Write-Output ("YAML  : " + $(if ($yaml) { $yaml.Name } else { "（无，跳过�
 try {
     $null = Invoke-RestMethod -Uri "$Scheduler/api/v1/maps/current" -TimeoutSec 5
 } catch {
-    throw "调度不可达: $Scheduler（$($_.Exception.Message)）；请确认服务已启动且端口正确（默认 8091，可用 -Scheduler 覆盖）"
+    throw "调度不可达: $Scheduler（$($_.Exception.Message)）；请确认服务已启动且端口正确（默认 8877，可用 -Scheduler 覆盖）"
 }
 
 # 4. 上传并激活（curl.exe 原生 multipart，避免 PS5.1 Invoke-RestMethod 多部件坑）

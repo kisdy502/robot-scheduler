@@ -57,32 +57,33 @@ public class RobotCommandExecutor {
      *
      * @return future 正常完成=命令送达；随后回执经 onCompletedCommands 结束命令
      */
-    public CommandHandle submitNavigation(String robotCode, String mapName, double x, double y, double yaw,
-                                          Double speedLimit, Map<String, Object> description) {
-        return submit(robotCode, "navigate",
-                cmdId -> gateway.navigate(robotCode, cmdId, mapName, x, y, yaw, speedLimit, description));
+    public CommandHandle submitNavigation(NavigationSpec spec) {
+        return submit(spec.robotCode(), "navigate",
+                cmdId -> gateway.navigate(new NavigateCommand(spec.robotCode(), cmdId, spec.mapName(),
+                        spec.target(), spec.speedLimit(), spec.description())));
     }
 
     /**
      * 下发业务动作命令：dock/quality_inspection/charge/swap_battery/pause_task/resume_task。
      */
-    public CommandHandle submitActivity(String robotCode, String activity, String label,
-                                        Map<String, Object> description) {
-        return submit(robotCode, "start-activity",
-                cmdId -> gateway.startActivity(robotCode, cmdId, activity, label, description));
+    public CommandHandle submitActivity(ActivitySpec spec) {
+        return submit(spec.robotCode(), "start-activity",
+                cmdId -> gateway.startActivity(new ActivityCommand(spec.robotCode(), cmdId,
+                        spec.activity(), spec.label(), spec.description())));
     }
 
     /** 停止请求返回送达三态；成功接受后仍需状态帧确认实际停止。 */
-    public RobotCmdResult stop(String robotCode, int runningCmdId, String bodyTaskId) {
+    public RobotCmdResult stop(StopSpec spec) {
         Integer cmdId = null;
         try {
-            cmdId = nextCmdId(robotCode);
-            RobotCmdResult result = gateway.stop(robotCode, runningCmdId, cmdId, bodyTaskId);
+            cmdId = nextCmdId(spec.robotCode());
+            RobotCmdResult result = gateway.stop(new StopCommand(spec.robotCode(),
+                    spec.runningCmdId(), cmdId, spec.bodyTaskId()));
             if (result == null) result = RobotCmdResult.RETRY;
-            log.info("停止请求: robot={} cmdId={} result={}", robotCode, cmdId, result);
+            log.info("停止请求: robot={} cmdId={} result={}", spec.robotCode(), cmdId, result);
             return result;
         } catch (Exception e) {
-            log.warn("停止请求失败: robot={} cmdId={} error={}", robotCode, cmdId, e.getMessage());
+            log.warn("停止请求失败: robot={} cmdId={} error={}", spec.robotCode(), cmdId, e.getMessage());
             return RobotCmdResult.RETRY;
         }
     }
@@ -322,6 +323,20 @@ public class RobotCommandExecutor {
 
     /** 命令句柄：uid 供 description 回传，future 在回执到达时结束。 */
     public record CommandHandle(int cmdId, String uid, CompletableFuture<CommandResult> future) {
+    }
+
+    /** 导航命令规格（cmdId 由执行器锁内分配，调用方不传）。 */
+    public record NavigationSpec(String robotCode, String mapName, RobotPose target,
+                                 Double speedLimit, Map<String, Object> description) {
+    }
+
+    /** 业务动作命令规格（cmdId 由执行器锁内分配，调用方不传）。 */
+    public record ActivitySpec(String robotCode, String activity, String label,
+                               Map<String, Object> description) {
+    }
+
+    /** 停止命令规格（stop_cmd_id 由执行器分配，调用方不传）。 */
+    public record StopSpec(String robotCode, int runningCmdId, String bodyTaskId) {
     }
 
     private record PendingCommand(String robotCode, int cmdId, String uid, String kind,

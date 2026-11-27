@@ -6,11 +6,14 @@ import org.springframework.stereotype.Component;
 import org.jgrapht.graph.DefaultDirectedGraph;
 import org.jgrapht.graph.DefaultEdge;
 import org.jgrapht.alg.connectivity.KosarajuStrongConnectivityInspector;
+
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 
-/** 基于当前点/段占用解析等待关系；识别循环等待组，不自动释放资源或发让路指令。 */
+/**
+ * 基于当前点/段占用解析等待关系；识别循环等待组，不自动释放资源或发让路指令。
+ */
 @Slf4j
 @Component
 public class DeadlockMonitor {

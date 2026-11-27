@@ -12,10 +12,9 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
-import org.springframework.web.client.RestClient;
 
 /**
- * RMS 客户端自动装配：默认 HTTP 实现；robot.scheduler.rms.mock-enabled=true 时切换 Mock。
+ * RMS 客户端自动装配：默认 HTTP 实现（Retrofit2 + OkHttp）；robot.scheduler.rms.mock-enabled=true 时切换 Mock。
  */
 @AutoConfiguration
 @EnableConfigurationProperties(RobotManagementProperties.class)
@@ -24,14 +23,12 @@ public class RmsClientAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(RobotManagementClient.class)
     public RobotManagementClient robotManagementClient(RobotManagementProperties properties,
-                                                       RestClient.Builder restClientBuilder,
                                                        ObjectMapper objectMapper) {
         if (properties.isMockEnabled()) {
             return new MockRobotManagementClient();
         }
-        // 超时工厂（connect/read 按 properties）：无超时请求 hang 会冻结 1Hz 状态轮询
-        return new HttpRobotManagementClient(properties, restClientBuilder, objectMapper,
-                HttpRobotManagementClient.defaultRequestFactory(properties));
+        // 超时收敛在 OkHttp（connect/read 按 properties）：无超时请求 hang 会冻结 1Hz 状态轮询
+        return new HttpRobotManagementClient(properties, objectMapper);
     }
 
     @Bean

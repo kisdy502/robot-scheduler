@@ -1,7 +1,7 @@
 ﻿# 多机交通冲突与错误提示测试（新地图 v3.5.6 网状拓扑）
 # 前提：调度服务已重启（新代码）、5 台 mock 分布 P1/H1/W1/E1/T1
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 
 function Send-Task($taskflowId, $taskId, $type, $target, $robotCode = $null) {
   $body = @{ taskflow_id = $taskflowId; task_id = $taskId; task_template_type = $type; nav_end_point = $target }

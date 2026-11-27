@@ -1,7 +1,7 @@
-# top-up: restart failed mocks one-by-one (staggered registration to avoid zenoh query timeout)
+﻿# top-up: restart failed mocks one-by-one (staggered registration to avoid zenoh query timeout)
 $jar = "D:\workspace\qc-robot\qcrobotmock_new\target\qcrobotmock-0.0.1-SNAPSHOT.jar"
 $config = "D:\robotscheduler\robot-scheduler\scripts\sim-robot-config.yml"
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 $logDir = "D:\robotscheduler\robot-scheduler\logs"
 
 $map = Invoke-RestMethod -Uri "$base/api/v1/maps/current/detail" -TimeoutSec 10

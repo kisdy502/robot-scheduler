@@ -1,7 +1,11 @@
 package com.zioneer.robotscheduler.rms.gateway;
 
+import com.zioneer.robotscheduler.core.fleet.ActivityCommand;
+import com.zioneer.robotscheduler.core.fleet.NavigateCommand;
 import com.zioneer.robotscheduler.core.fleet.RobotCmdResult;
 import com.zioneer.robotscheduler.core.fleet.RobotGateway;
+import com.zioneer.robotscheduler.core.fleet.StopCommand;
+import com.zioneer.robotscheduler.core.fleet.TaskControlCommand;
 import com.zioneer.robotscheduler.rms.client.RobotManagementClient;
 import com.zioneer.robotscheduler.rms.client.model.RmsCommandResult;
 import lombok.RequiredArgsConstructor;
@@ -11,7 +15,8 @@ import java.util.Map;
 /**
  * RobotGateway 端口的 RMS 适配：core 的命令三态 ↔ RMS 命令三态的直映射。
  *
- * <p>命令重试/串行/generation 取消策略在 core 命令执行器实现，本类保持单次调用的轻量转发。</p>
+ * <p>命令重试/串行/generation 取消策略在 core 命令执行器实现，本类保持单次调用的轻量转发
+ * （命令 bean 直传，无需字段搬运）。</p>
  */
 @RequiredArgsConstructor
 public class RmsRobotGateway implements RobotGateway {
@@ -19,31 +24,28 @@ public class RmsRobotGateway implements RobotGateway {
     private final RobotManagementClient client;
 
     @Override
-    public RobotCmdResult navigate(String robotCode, int cmdId, String mapName,
-                                   double x, double y, double yaw, Double speedLimit,
-                                   Map<String, Object> description) {
-        return map(client.navigate(robotCode, cmdId, mapName, x, y, yaw, speedLimit, description));
+    public RobotCmdResult navigate(NavigateCommand command) {
+        return map(client.navigate(command));
     }
 
     @Override
-    public RobotCmdResult startActivity(String robotCode, int cmdId, String activity, String label,
-                                        Map<String, Object> description) {
-        return map(client.startActivity(robotCode, cmdId, activity, label, description));
+    public RobotCmdResult startActivity(ActivityCommand command) {
+        return map(client.startActivity(command));
     }
 
     @Override
-    public RobotCmdResult stop(String robotCode, int runningCmdId, int stopCmdId, String bodyTaskId) {
-        return map(client.stop(robotCode, runningCmdId, stopCmdId, bodyTaskId));
+    public RobotCmdResult stop(StopCommand command) {
+        return map(client.stop(command));
     }
 
     @Override
-    public RobotCmdResult pauseTask(String robotCode, int cmdId, Map<String, Object> params) {
-        return map(client.pauseTask(robotCode, cmdId, params));
+    public RobotCmdResult pauseTask(TaskControlCommand command) {
+        return map(client.pauseTask(command));
     }
 
     @Override
-    public RobotCmdResult resumeTask(String robotCode, int cmdId, Map<String, Object> params) {
-        return map(client.resumeTask(robotCode, cmdId, params));
+    public RobotCmdResult resumeTask(TaskControlCommand command) {
+        return map(client.resumeTask(command));
     }
 
     @Override

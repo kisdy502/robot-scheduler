@@ -14,7 +14,7 @@ param(
     [int]$StatsIntervalMinutes = 30
 )
 
-$Scheduler = "http://127.0.0.1:8091"
+$Scheduler = "http://127.0.0.1:8877"
 $Rms = "http://127.0.0.1:18083"
 $QcTemplate = "LAD-28-A-not-lift"
 # 充电模板：code "charge" 是上位机 RmsTemplateStore 内置兜底模板（内容不校验，全机通用）；
@@ -183,6 +183,18 @@ function Select-NearestCharger([object]$RobotState, [array]$Chargers) {
     return $best
 }
 
+function Select-NearestHome([object]$Wp, [array]$Homes) {
+    $best = $null
+    $bestD = [double]::MaxValue
+    foreach ($h in $Homes) {
+        $dx = [double]$h.x - [double]$Wp.x
+        $dy = [double]$h.y - [double]$Wp.y
+        $d = [Math]::Sqrt($dx * $dx + $dy * $dy)
+        if ($d -lt $bestD) { $bestD = $d; $best = $h }
+    }
+    return $best
+}
+
 # 电量驱动回充：低电 → 移动到最近充电位 → 释放 → 等电量恢复 → RMS stop 取消充电 → 返回
 function Ensure-Charged([string]$Robot, [array]$Chargers) {
     $state = Get-RobotState $Robot
@@ -300,7 +312,8 @@ function Run-Lane([string]$Robot) {
     $wpAll = Get-Waypoints $null
     $wpWork = Get-Waypoints "workstation"
     $wpCharge = Get-Waypoints "charge"
-    Write-Output ("[lane] waypoints: all={0} work={1} charge={2}" -f $wpAll.Count, $wpWork.Count, $wpCharge.Count)
+    $wpHome = Get-Waypoints "parking"
+    Write-Output ("[lane] waypoints: all={0} work={1} charge={2} home={3}" -f $wpAll.Count, $wpWork.Count, $wpCharge.Count, $wpHome.Count)
 
     for ($i = 1; $i -le $MaxRounds; $i++) {
         if (ShouldStop) { break }
@@ -313,7 +326,8 @@ function Run-Lane([string]$Robot) {
         $type = "move"
         if ($dice -gt 4) { $type = "qc" }
         $wp = $null
-        if ($type -eq "move") { $wp = $wpAll | Get-Random }
+        # 移动目标排除充电位（占桩干扰回充链路）；作业完让位由 end_point / 二段移动负责
+        if ($type -eq "move") { $wp = ($wpAll | Where-Object { $_.type -ne "charge" }) | Get-Random }
         elseif ($type -eq "qc") { $wp = $wpWork | Get-Random }
         else { $wp = $wpCharge | Get-Random }
         if ($null -eq $wp) { continue }
@@ -334,7 +348,14 @@ function Run-Lane([string]$Robot) {
 
         if ($assigned -and $failReason -eq "") {
             $stage = "move"
-            $gotoBody = ('{"taskflow_id":"' + $tf + '","task_id":"' + $taskId + '","robot_code":"' + $Robot + '","nav_target_point":"' + $wp.id + '"}')
+            # 移动任务带 end_point（复合移动：到达目标让位后自动去就近归巢停靠，目标点不驻留）；
+            # 质检任务不带——作业动作在目标点执行，完成后走二段移动让位（见 action 段）
+            $endPointJson = ""
+            if ($type -eq "move") {
+                $home = Select-NearestHome $wp $wpHome
+                if ($null -ne $home) { $endPointJson = ',"parameters":{"end_point":"' + $home.id + '"}' }
+            }
+            $gotoBody = ('{"taskflow_id":"' + $tf + '","task_id":"' + $taskId + '","robot_code":"' + $Robot + '","nav_target_point":"' + $wp.id + '"' + $endPointJson + '}')
             $r = Post-Json "$Scheduler/api/v1/scheduler/goto-place" $gotoBody
             if (-not $r.ok) {
                 $failReason = "goto HTTP " + $r.status + ": " + (DetailOf $r.body $r.raw)
@@ -375,6 +396,29 @@ function Run-Lane([string]$Robot) {
             } else {
                 $a = Wait-ActionDone $Robot $taskId
                 if (-not $a.ok) { $failReason = $a.reason }
+                # 模拟"作业完成离开作业点"（真实业务流 end_point 语义）：质检完 → 二段移动去就近归巢，
+                # 释放作业点占用——否则 15 台做完一轮就把 9 个作业点塞死（全场卡死根因）
+                if (-not $failReason) {
+                    $home = Select-NearestHome $wp $wpHome
+                    if ($null -ne $home) {
+                        $tf2 = New-TaskFlowId
+                        $taskId2 = "$tf2$(New-BizTs)"
+                        $stage = "move2"
+                        $gotoBody2 = ('{"taskflow_id":"' + $tf + '","task_id":"' + $taskId2 + '","robot_code":"' + $Robot + '","nav_target_point":"' + $home.id + '"}')
+                        $r2g = Post-Json "$Scheduler/api/v1/scheduler/goto-place" $gotoBody2
+                        if (-not $r2g.ok) {
+                            $failReason = "standby goto HTTP " + $r2g.status + ": " + (DetailOf $r2g.body $r2g.raw)
+                        } else {
+                            $m2 = Wait-MoveDone $taskId2
+                            if (-not $m2.ok) {
+                                Stop-And-WaitTerminal $taskId2 90
+                                $failReason = "standby: " + $m2.reason
+                            } else {
+                                $taskId = $taskId2
+                            }
+                        }
+                    }
+                }
             }
                 }
             }

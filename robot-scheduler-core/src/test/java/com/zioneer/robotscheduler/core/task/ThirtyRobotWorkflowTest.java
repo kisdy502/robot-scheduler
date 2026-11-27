@@ -5,6 +5,7 @@ import com.zioneer.robotscheduler.core.assign.CostBasedTaskAssigner;
 import com.zioneer.robotscheduler.core.assign.TaskAssignProperties;
 import com.zioneer.robotscheduler.core.event.SchedulerEventBus;
 import com.zioneer.robotscheduler.core.fleet.FleetStateMirror;
+import com.zioneer.robotscheduler.core.fleet.NavigateCommand;
 import com.zioneer.robotscheduler.core.fleet.RobotAvailabilityService;
 import com.zioneer.robotscheduler.core.fleet.RobotCmdResult;
 import com.zioneer.robotscheduler.core.fleet.RobotCommandExecutor;
@@ -65,26 +66,26 @@ class ThirtyRobotWorkflowTest {
                 new CostBasedTaskAssigner(fleet, maps, properties, availability), properties,
                 new WaitIntentRegistry(), new ActiveRouteRegistry(maps), mock(RobotEventMonitor.class),
                 owners, availability);
-        when(gateway.navigate(anyString(), anyInt(), anyString(), anyDouble(), anyDouble(), anyDouble(),
-                any(), any())).thenAnswer(call -> {
+        when(gateway.navigate(any())).thenAnswer(call -> {
                     int active = inFlight.incrementAndGet();
                     maxInFlight.accumulateAndGet(active, Math::max);
                     int issued = navigations.incrementAndGet();
                     try {
-                        // 首批命令全部进入后才回执，避免测试实际退化成三十台逐个执行。
+                        // 半数任务全量路线下发后才执行（模拟真实机器人的串行执行小）。
                         if (issued <= ROBOTS) firstWave.await(10, TimeUnit.SECONDS);
-                        String robot = call.getArgument(0);
+                        NavigateCommand command = call.getArgument(0);
+                        String robot = command.robotCode();
                         int index = Integer.parseInt(robot.substring(1));
                         RobotSnapshot snapshot = fleet.list().stream()
                                 .filter(r -> robot.equals(r.getRobotCode())).findFirst().orElseThrow();
-                        double x = call.getArgument(3);
+                        double x = command.target().x();
                         snapshot.setX(x);
-                        snapshot.setY(call.getArgument(4));
-                        snapshot.setYaw(call.getArgument(5));
+                        snapshot.setY(command.target().y());
+                        snapshot.setYaw(command.target().yaw());
                         snapshot.setUpdatedAtMillis(System.currentTimeMillis());
                         traffic.updateDwell(robot, (x == 5 ? "W" : "H") + index, null);
                         commands.onCompletedCommands(robot, List.of(Map.of(
-                                "cmd_id", call.getArgument(1), "status", "COMPLETED")));
+                                "cmd_id", command.cmdId(), "status", "COMPLETED")));
                         return RobotCmdResult.SUCCESS;
                     } finally {
                         inFlight.decrementAndGet();
@@ -153,7 +154,7 @@ class ThirtyRobotWorkflowTest {
         assertThat(maxInFlight).hasValue(ROBOTS);
         assertThat(states.list()).hasSize(ROBOTS * ROUNDS * 2)
                 .allSatisfy(state -> assertThat(state.status()).isEqualTo("completed"));
-        verify(gateway, never()).startActivity(anyString(), anyInt(), anyString(), any(), any());
+        verify(gateway, never()).startActivity(any());
     }
 
     // 30 个并发申请只能有一个取得同一段和同一作业点，驻留接续后仍须互斥。

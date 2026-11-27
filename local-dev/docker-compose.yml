@@ -20,12 +20,12 @@ services:
       SPRING_DATA_REDIS_DATABASE: "2"
       RMS_BASE_URL: ${RMS_BASE_URL:-https://sz-robot-admin.zioneer.com/robot-management-service}
       RMS_FLEET_NAME: ${RMS_FLEET_NAME:-RG_20260407_00001}
-      SERVER_PORT: 8090
+      SERVER_PORT: 8877
       TZ: Asia/Shanghai
       # 本地开发限制堆内存，避免多个 JVM 互相挤压
       JAVA_OPTS: -XX:+UseContainerSupport -Xms256m -Xmx512m -Dfile.encoding=UTF-8
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8090:8090"
+      - "8877:8877"
     restart: unless-stopped

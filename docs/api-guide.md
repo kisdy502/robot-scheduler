@@ -1,6 +1,6 @@
-# 调度 API 测试手册（新版架构）
+﻿# 调度 API 测试手册（新版架构）
 
-> 调度服务 http://127.0.0.1:8091 ｜ RMS http://127.0.0.1:18083 ｜ 推荐 PowerShell（curl 有引号问题）
+> 调度服务 http://127.0.0.1:8877 ｜ RMS http://127.0.0.1:18083 ｜ 推荐 PowerShell（curl 有引号问题）
 
 ## 一、核心概念（新版架构）
 
@@ -18,18 +18,18 @@ $taskId = "$tf$(Get-Date -Format yyyyMMddHHmmssfff)"
 
 # 1. 抢占机器人
 $b1 = '{"taskflow_id":' + $tf + ',"task_template_type_list":["quality_inspection"],"robot_code":"RB_20261112_00032"}'
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/scheduler/assign-task" -Method Post -ContentType "application/json; charset=utf-8" -Body $b1
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/scheduler/assign-task" -Method Post -ContentType "application/json; charset=utf-8" -Body $b1
 
 # 2. 移动到点
 $b2 = '{"taskflow_id":"' + $tf + '","task_id":"' + $taskId + '","robot_code":"RB_20261112_00032","nav_target_point":"W1"}'
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/scheduler/goto-place" -Method Post -ContentType "application/json; charset=utf-8" -Body $b2
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/scheduler/goto-place" -Method Post -ContentType "application/json; charset=utf-8" -Body $b2
 
 # 3. 查状态（task_status 字段：queued/underway/completed/failed/canceled）
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/scheduler/tasks/$taskId/status"
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/scheduler/tasks/$taskId/status"
 
 # 4. 释放
 $b4 = '{"taskflow_id":"' + $tf + '","robot_code":"RB_20261112_00032"}'
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/scheduler/release-robot" -Method Post -ContentType "application/json; charset=utf-8" -Body $b4
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/scheduler/release-robot" -Method Post -ContentType "application/json; charset=utf-8" -Body $b4
 ```
 
 幂等：`"parameters":{"idempotent":true}` 时相同 task_id + 相同载荷重试返回原 scheduler_request_id，改载荷 409。
@@ -51,25 +51,25 @@ Invoke-RestMethod -Uri "http://127.0.0.1:18083/api/v1/robot-management/rmf/robot
 #   activity = "back-charge"; description.task_template_type = "charge"
 
 # 读结果（调度观测镜像，勿轮询 RMS 信箱——会被调度兜底 ack 清掉）
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/observability/activities?task_id=$taskId"
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/observability/activities?task_id=$taskId"
 # action_status: 3=成功（result_report 为业务结果）；非 3 看 failure_msg
 ```
 
 ## 四、观测接口
 
 ```powershell
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/runtime/fleets/snapshot"           # 机器人实时
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/observability/tasks?page_size=10"  # 任务历史（含请求报文/失败原因）
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/observability/traffic/occupation"  # 交通占用
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/observability/robot-events?event_type=USAGE&page_size=20"  # 占用/释放时间线
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/observability/chargers"            # 充电桩
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/maps/current"                      # 地图
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/runtime/fleets/snapshot"           # 机器人实时
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/observability/tasks?page_size=10"  # 任务历史（含请求报文/失败原因）
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/observability/traffic/occupation"  # 交通占用
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/observability/robot-events?event_type=USAGE&page_size=20"  # 占用/释放时间线
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/observability/chargers"            # 充电桩
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/maps/current"                      # 地图
 ```
 
 ## 五、取消任务
 
 ```powershell
-Invoke-RestMethod -Uri "http://127.0.0.1:8091/api/v1/scheduler/stop-task" -Method Post -ContentType "application/json" -Body (@{task_id=$taskId;reason="manual"} | ConvertTo-Json)
+Invoke-RestMethod -Uri "http://127.0.0.1:8877/api/v1/scheduler/stop-task" -Method Post -ContentType "application/json" -Body (@{task_id=$taskId;reason="manual"} | ConvertTo-Json)
 # 排队→canceled；执行中→机器人停车 + completed + cancellation 标记
 ```
 

@@ -5,7 +5,7 @@
 #   2. Redis：robot-redis（127.0.0.1:6379）
 #   3. RMS：robot-management-service-local 容器（127.0.0.1:18083）
 server:
-  port: 8091
+  port: 8877
 
 spring:
   datasource:

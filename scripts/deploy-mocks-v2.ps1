@@ -1,8 +1,8 @@
-# deploy-mocks-v2: start 19 qcrobotmock processes (auto-register in RMS, group assigned later)
+﻿# deploy-mocks-v2: start 19 qcrobotmock processes (auto-register in RMS, group assigned later)
 # ASCII only (PS 5.1 + no-BOM safe). Robots use code RB_SIM_NNN as NAME; RMS generates real code RB_20261102_XXXX.
 $jar = "D:\workspace\qc-robot\qcrobotmock_new\target\qcrobotmock-0.0.1-SNAPSHOT.jar"
 $config = "D:\robotscheduler\robot-scheduler\scripts\sim-robot-config.yml"
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 $logDir = "D:\robotscheduler\robot-scheduler\logs"
 
 $map = Invoke-RestMethod -Uri "$base/api/v1/maps/current/detail" -TimeoutSec 10

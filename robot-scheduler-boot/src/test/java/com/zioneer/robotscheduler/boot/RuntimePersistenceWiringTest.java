@@ -35,8 +35,10 @@ class RuntimePersistenceWiringTest {
                     assertThat(store.findUsages()).singleElement()
                             .satisfies(state -> assertThat(state.taskflowId()).isEqualTo("flow"));
                     assertThat(store.nextCommandId("R1")).isEqualTo(1);
-                    context.getBean(RobotCommandExecutor.class).stop("R1", 0, null);
-                    verify(gateway).stop(eq("R1"), eq(0), eq(2), isNull());
+                    context.getBean(RobotCommandExecutor.class).stop(
+                            new RobotCommandExecutor.StopSpec("R1", 0, null));
+                    verify(gateway).stop(argThat(cmd -> cmd != null && "R1".equals(cmd.robotCode())
+                            && cmd.runningCmdId() == 0 && cmd.stopCmdId() == 2 && cmd.bodyTaskId() == null));
                 });
     }
 }

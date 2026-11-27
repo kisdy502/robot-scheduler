@@ -1,5 +1,9 @@
 package com.zioneer.robotscheduler.rms.client;
 
+import com.zioneer.robotscheduler.core.fleet.ActivityCommand;
+import com.zioneer.robotscheduler.core.fleet.NavigateCommand;
+import com.zioneer.robotscheduler.core.fleet.StopCommand;
+import com.zioneer.robotscheduler.core.fleet.TaskControlCommand;
 import com.zioneer.robotscheduler.rms.client.model.RmsCommandResult;
 import com.zioneer.robotscheduler.rms.client.model.RmsInventoryRobot;
 import com.zioneer.robotscheduler.rms.client.model.RmsRobotStatus;
@@ -8,51 +12,48 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * RMS (robot-management-service) 客户端端口：8 端点契约（复刻原 fleet adapter 的 RobotAPI 调用语义）。
+ * RMS (robot-management-service) 客户端端口（8 端点契约，对齐原 fleet adapter 的 RobotAPI 报文体）。
+ *
+ * <p>命令参数复用 core 的领域命令 bean：接口签名稳定，字段演进只改 bean。</p>
  */
 public interface RobotManagementClient {
 
     List<RmsInventoryRobot> fetchInventory(String fleetName);
 
     /**
-     * 拉取机器人管理列表，构建 robotCode → 真实名称映射。
-     * fleet status/inventory 接口返回的 robot_name 等于编码，真实名称只在管理列表接口。
+     * 获取机器人名字真实映射（robotCode → 真实名）。
+     * fleet status/inventory 接口返回的 robot_name 并非编码，真实名只在管理列表接口。
      */
     Map<String, String> fetchRobotNameMap();
 
     /**
-     * 拉取机器人 SLAM 地图标识映射（robotCode → current_map_code，管理列表接口）。
-     * 调度侧与激活地图比对，不一致禁止派发（三方地图一致性的调度层校验）。
+     * 获取机器人 SLAM 地图标识映射（robotCode → current_map_code，管理列表接口），
+     * 用于强一致地图校验（新版本禁止派发旧地图，一致的地图一致性校验）。
      */
     Map<String, String> fetchRobotMapCodeMap();
 
     /**
-     * 拉取机器人档案（管理列表接口）：SLAM 地图标识 + 本体充电中标记。
-     * bodyCharging 用于充电任务接管判定（真机本体自动开始充电时调度适配，不重复下发动作）。
+     * 获取机器人静态简况（管理列表接口：SLAM 地图标识 + 本体充电标记）。
+     * bodyCharging 用于充电接管判定（机器人自动开始充电时接管等待）。
      */
     Map<String, RobotProfile> fetchRobotProfiles();
 
-    /** 机器人档案（管理接口可得字段）。 */
+    /** 机器人简况（接口可稳定扩展的字段载体）。 */
     record RobotProfile(String mapCode, Boolean bodyCharging) {
     }
 
-    /**
-     * 状态轮询；robotName 为空时返回全车队。
-     */
+    /** 状态帧查询（robotName 为空时返回全车队）。 */
     List<RmsRobotStatus> fetchStatus(String fleetName, String robotName);
 
-    RmsCommandResult navigate(String robotCode, int cmdId, String mapName,
-                              double x, double y, double yaw,
-                              Double speedLimit, Map<String, Object> description);
+    RmsCommandResult navigate(NavigateCommand command);
 
-    RmsCommandResult startActivity(String robotCode, int cmdId, String activity, String label,
-                                   Map<String, Object> description);
+    RmsCommandResult startActivity(ActivityCommand command);
 
-    RmsCommandResult stop(String robotCode, int runningCmdId, int stopCmdId, String bodyTaskId);
+    RmsCommandResult stop(StopCommand command);
 
-    RmsCommandResult pauseTask(String robotCode, int cmdId, Map<String, Object> params);
+    RmsCommandResult pauseTask(TaskControlCommand command);
 
-    RmsCommandResult resumeTask(String robotCode, int cmdId, Map<String, Object> params);
+    RmsCommandResult resumeTask(TaskControlCommand command);
 
     RmsCommandResult ackCompletion(String robotCode, String completionId);
 }

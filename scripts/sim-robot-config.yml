@@ -81,35 +81,32 @@ motion:
   home_x: 1.50
   home_y: 9.27
   home_yaw: 0.0
-  # map1027S 充电位 C1（低电量返充目标；旧图坐标 9.17/8.58 已废弃——那次"离图"事故的根因）
-  charger_x: 21.5931
-  charger_y: 20.5251
+  # map1120GTR 充电位 C1（低电量返充目标；坐标取自新图 v3.9.2）
+  charger_x: 2.7727
+  charger_y: 54.6317
   charger_yaw: 0.0
 
 maps:
   # SLAM 地图标识：与调度激活地图名一致（三方地图一致性校验；上报 L1 会被判不一致禁派）
-  current_map_name: map1027S
-  active_profile: map1027s
+  current_map_name: map1120GTR
+  active_profile: map1120gtr
   entries:
-    - map_id: MAP1027S-L1
-      map_name: map1027S
+    - map_id: MAP1120GTR-L1
+      map_name: map1120GTR
       metadata:
-        scene: map1027S
+        scene: map1120GTR
         profile: sim
         charger_waypoint: C1
         home_waypoint: H1
   profiles:
-    map1027s:
+    map1120gtr:
       frame_id: L1
       # initial/home 留空：不覆盖 motion.initial_x 等命令行参数（各台独立初始位由启动脚本传入）
       chargers:
         C1:
-          x: 21.5931
-          y: 20.5251
+          x: 2.7727
+          y: 54.6317
           yaw: 0.0
       waypoints:
-        H1: { x: 16.796, y: 20.3716, yaw: 0.0 }
-        C1: { x: 21.5931, y: 20.5251, yaw: 0.0 }
-        W4: { x: 16.0669, y: 7.9758, yaw: 0.0 }
-        P9: { x: 17.1414, y: 15.9199, yaw: 0.0 }
-        H3: { x: 43.468, y: 13.7324, yaw: 0.0 }
+        H1: { x: -31.6274, y: 24.945, yaw: 0.0 }
+        C1: { x: 2.7727, y: 54.6317, yaw: 0.0 }

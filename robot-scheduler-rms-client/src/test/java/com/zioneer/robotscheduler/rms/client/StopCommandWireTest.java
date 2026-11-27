@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.zioneer.robotscheduler.rms.config.RobotManagementProperties;
 import org.junit.jupiter.api.Test;
-import org.springframework.web.client.RestClient;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.atomic.AtomicReference;
@@ -32,10 +31,10 @@ class StopCommandWireTest {
         try {
             RobotManagementProperties properties = new RobotManagementProperties();
             properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
-            var client = new HttpRobotManagementClient(properties, RestClient.builder(), new ObjectMapper());
-            assertThat(client.stop("R001", 0, 1, null).isAccepted()).isTrue();
+            var client = new HttpRobotManagementClient(properties, new ObjectMapper());
+            assertThat(client.stop(new com.zioneer.robotscheduler.core.fleet.StopCommand("R001", 0, 1, null)).isAccepted()).isTrue();
             code.set("ROBOT_STOP_REJECTED");
-            assertThat(client.stop("R001", 0, 2, null).isImpossible()).isTrue();
+            assertThat(client.stop(new com.zioneer.robotscheduler.core.fleet.StopCommand("R001", 0, 2, null)).isImpossible()).isTrue();
         } finally {
             server.stop(0);
         }
@@ -45,8 +44,8 @@ class StopCommandWireTest {
     void mockSupportsNoActiveTask_andNormalStopRejection() {
         var client = new MockRobotManagementClient();
         client.injectNoActiveTaskOnStop("R001");
-        assertThat(client.stop("R001", 0, 1, null).getData()).containsEntry("no_active_task", true);
+        assertThat(client.stop(new com.zioneer.robotscheduler.core.fleet.StopCommand("R001", 0, 1, null)).getData()).containsEntry("no_active_task", true);
         client.rejectNextCommands(1);
-        assertThat(client.stop("R001", 0, 2, null).isAccepted()).isFalse();
+        assertThat(client.stop(new com.zioneer.robotscheduler.core.fleet.StopCommand("R001", 0, 2, null)).isAccepted()).isFalse();
     }
 }

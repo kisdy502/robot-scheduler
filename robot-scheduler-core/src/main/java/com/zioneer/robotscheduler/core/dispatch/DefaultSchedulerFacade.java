@@ -1186,6 +1186,12 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
         String message = record.getMessage();
         if (state.isPresent()) {
             status = TaskStatus.fromRaw(state.get().status());
+            // 内核实时消息优先（等待交通/导航分段失败原因等）：受理时写入的 record.message
+            // 执行期间不更新，直接回给上层会以"正在等待调度方确认"掩盖真实失败原因
+            String liveMessage = state.get().message();
+            if (liveMessage != null && !liveMessage.isBlank()) {
+                message = liveMessage;
+            }
         } else if (record.getDispatchStatus() == DispatchStatus.CANCEL_REQUESTED) {
             status = TaskStatus.CANCEL_REQUESTED;
         } else if (record.getDispatchStatus() == DispatchStatus.PUBLISHED && record.getRmfTaskId() == null

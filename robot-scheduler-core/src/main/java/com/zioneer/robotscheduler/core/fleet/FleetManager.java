@@ -396,7 +396,7 @@ public class FleetManager {
             long now = System.currentTimeMillis();
             if (now >= nextStopRetryAt.getOrDefault(robot, 0L)) {
                 nextStopRetryAt.put(robot, now + STOP_RETRY_INTERVAL_MILLIS);
-                if (commandExecutor.stop(robot, 0, null) == RobotCmdResult.SUCCESS) {
+                if (commandExecutor.stop(new RobotCommandExecutor.StopSpec(robot, 0, null)) == RobotCmdResult.SUCCESS) {
                     trafficRegistry.markStopAccepted(robot);
                 }
             }

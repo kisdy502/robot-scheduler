@@ -3,7 +3,7 @@
 $BaseUrl = "http://127.0.0.1:18083"
 $jar = "D:\workspace\qc-robot\qcrobotmock_new\target\qcrobotmock-0.0.1-SNAPSHOT.jar"
 $config = "D:\robotscheduler\robot-scheduler\scripts\sim-robot-config.yml"
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 $logDir = "D:\robotscheduler\robot-scheduler\logs"
 
 function Get-RmsJson([string]$Uri) {

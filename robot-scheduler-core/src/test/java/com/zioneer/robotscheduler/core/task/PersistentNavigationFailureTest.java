@@ -8,6 +8,7 @@ import com.zioneer.robotscheduler.core.fleet.RobotAvailabilityService;
 import com.zioneer.robotscheduler.core.fleet.RobotCmdResult;
 import com.zioneer.robotscheduler.core.fleet.RobotCommandExecutor;
 import com.zioneer.robotscheduler.core.fleet.RobotEventMonitor;
+import com.zioneer.robotscheduler.core.fleet.NavigateCommand;
 import com.zioneer.robotscheduler.core.fleet.RobotGateway;
 import com.zioneer.robotscheduler.core.fleet.RobotSnapshot;
 import com.zioneer.robotscheduler.core.fleet.TaskAssignmentRegistry;
@@ -47,12 +48,12 @@ class PersistentNavigationFailureTest {
         fleet.upsert(robot);
         var gateway = mock(RobotGateway.class);
         var commands = new RobotCommandExecutor(gateway, store);
-        when(gateway.navigate(anyString(), anyInt(), anyString(), anyDouble(), anyDouble(), anyDouble(), any(), any()))
+        when(gateway.navigate(any()))
                 .thenAnswer(call -> {
                     robot.setX(5);
                     robot.setUpdatedAtMillis(System.currentTimeMillis());
                     commands.onCompletedCommands("R1", List.of(Map.of(
-                            "cmd_id", call.getArgument(1), "status", "COMPLETED")));
+                            "cmd_id", ((NavigateCommand) call.getArgument(0)).cmdId(), "status", "COMPLETED")));
                     doThrow(new IllegalStateException("db unavailable")).when(store).saveTraffic(any());
                     return RobotCmdResult.SUCCESS;
                 });

@@ -3,7 +3,7 @@
 $jar = "D:\workspace\qc-robot\qcrobotmock_new\target\qcrobotmock-0.0.1-SNAPSHOT.jar"
 $config = "D:\robotscheduler\robot-scheduler\scripts\sim-robot-config.yml"
 $logDir = "D:\robotscheduler\robot-scheduler\logs"
-$base = "http://127.0.0.1:8091"
+$base = "http://127.0.0.1:8877"
 
 # 凡人修仙传群像（20 位在编 + 备用池：扩编超 20 台后自动启用）
 $names = @("韩立","墨大夫","合欢老魔","玄骨魔祖","极阴祖师","天星双圣","历飞雨",

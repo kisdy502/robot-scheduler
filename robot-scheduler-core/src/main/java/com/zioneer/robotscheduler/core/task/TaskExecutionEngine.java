@@ -2,8 +2,9 @@ package com.zioneer.robotscheduler.core.task;
 
 import com.zioneer.robotscheduler.core.fleet.TaskAssignmentRegistry;
 import com.zioneer.robotscheduler.core.fleet.RobotAvailabilityService;
-import com.zioneer.robotscheduler.common.scheduler.task.TaskCategories;
 import com.zioneer.robotscheduler.core.fleet.RobotCommandExecutor;
+import com.zioneer.robotscheduler.core.fleet.RobotPose;
+import com.zioneer.robotscheduler.common.scheduler.task.TaskCategories;
 import com.zioneer.robotscheduler.core.fleet.RobotSnapshot;
 import com.zioneer.robotscheduler.core.map.MapManager;
 import com.zioneer.robotscheduler.core.map.MapSnapshot;
@@ -361,7 +362,7 @@ public class TaskExecutionEngine {
         commandExecutor.abandon(robotCode, reason);
         if (!first) return;
         // null bodyTaskId 表示停止当前任务，避免未知业务任务 ID 导致 RMS 拒绝。
-        if (commandExecutor.stop(robotCode, 0, null) == com.zioneer.robotscheduler.core.fleet.RobotCmdResult.SUCCESS) {
+        if (commandExecutor.stop(new RobotCommandExecutor.StopSpec(robotCode, 0, null)) == com.zioneer.robotscheduler.core.fleet.RobotCmdResult.SUCCESS) {
             try {
                 trafficRegistry.markStopAccepted(robotCode);
             } catch (RuntimeException failure) {
@@ -577,15 +578,15 @@ public class TaskExecutionEngine {
                         "开始" + zhAction(goal.action()) + "（回执等待最长 "
                                 + (timeoutSeconds >= 3600 ? timeoutSeconds / 3600 + "h" : timeoutSeconds + "s") + "）",
                         withAssignmentTrace(state, Map.of()));
-                RobotCommandExecutor.CommandHandle handle = commandExecutor.submitActivity(
+                RobotCommandExecutor.ActivitySpec activitySpec = new RobotCommandExecutor.ActivitySpec(
                         robotCode, goal.action(), goal.actionLabel(), description);
+                RobotCommandExecutor.CommandHandle handle = commandExecutor.submitActivity(activitySpec);
                 RobotCommandExecutor.CommandResult result = await(handle, timeoutSeconds,
                         kernelTaskId, robotCode, "动作 " + goal.action());
                 // 本体忙拒绝恢复（动作命令同样可能撞在途任务）
                 if (!result.completed() && isBodyBusyReject(result.detail())
                         && recoverFromBodyBusy(robotCode, "动作 " + goal.action(), result.detail())) {
-                    handle = commandExecutor.submitActivity(
-                            robotCode, goal.action(), goal.actionLabel(), description);
+                    handle = commandExecutor.submitActivity(activitySpec);
                     result = await(handle, timeoutSeconds,
                             kernelTaskId, robotCode, "动作(重试) " + goal.action());
                 }
@@ -721,18 +722,17 @@ public class TaskExecutionEngine {
             }
             state.navigationInFlight = true;
             long commandIssuedAt = System.currentTimeMillis();
-            RobotCommandExecutor.CommandHandle handle = commandExecutor.submitNavigation(
-                    robotCode, floorId, waypoint.getX(), waypoint.getY(), waypoint.getTheta(),
+            RobotCommandExecutor.NavigationSpec navigationSpec = new RobotCommandExecutor.NavigationSpec(
+                    robotCode, floorId, new RobotPose(waypoint.getX(), waypoint.getY(), waypoint.getTheta()),
                     speedLimit, description);
+            RobotCommandExecutor.CommandHandle handle = commandExecutor.submitNavigation(navigationSpec);
             RobotCommandExecutor.CommandResult result = awaitChargeAware(handle, timeoutSeconds,
                     kernelTaskId, robotCode, "导航段 " + currentWaypoint + "->" + next, state);
             // 本体忙拒绝恢复：stop 清除卡死的在途任务后重试一次（真机任务完成不自动关闭的场景）
             if (!result.completed() && isBodyBusyReject(result.detail())
                     && recoverFromBodyBusy(robotCode, "导航段 " + currentWaypoint + "->" + next, result.detail())) {
                 commandIssuedAt = System.currentTimeMillis();
-                handle = commandExecutor.submitNavigation(
-                        robotCode, floorId, waypoint.getX(), waypoint.getY(), waypoint.getTheta(),
-                        speedLimit, description);
+                handle = commandExecutor.submitNavigation(navigationSpec);
                 result = awaitChargeAware(handle, timeoutSeconds,
                         kernelTaskId, robotCode, "导航段(重试) " + currentWaypoint + "->" + next, state);
             }
@@ -906,7 +906,7 @@ public class TaskExecutionEngine {
     private boolean recoverFromBodyBusy(String robotCode, String stage, String detail) {
         log.warn("本体忙拒绝，发送 stop 清除在途任务后重试: robot={} stage={} detail={}",
                 robotCode, stage, detail);
-        if (commandExecutor.stop(robotCode, 0, null) != com.zioneer.robotscheduler.core.fleet.RobotCmdResult.SUCCESS) {
+        if (commandExecutor.stop(new RobotCommandExecutor.StopSpec(robotCode, 0, null)) != com.zioneer.robotscheduler.core.fleet.RobotCmdResult.SUCCESS) {
             retainAndStop(robotCode, "本体忙拒绝后停止请求失败");
             return false;
         }
@@ -950,7 +950,7 @@ public class TaskExecutionEngine {
                 goal.goalWaypointId(), distance);
         log.warn("本体提前充电止损: task={} robot={} distance={}m", kernelTaskId, robotCode,
                 String.format("%.1f", distance));
-        commandExecutor.stop(robotCode, 0, null);
+        commandExecutor.stop(new RobotCommandExecutor.StopSpec(robotCode, 0, null));
         publishTerminal(kernelTaskId, state, "failed", detail);
     }
 

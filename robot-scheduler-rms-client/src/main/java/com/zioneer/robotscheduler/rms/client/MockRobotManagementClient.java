@@ -1,5 +1,9 @@
 package com.zioneer.robotscheduler.rms.client;
 
+import com.zioneer.robotscheduler.core.fleet.ActivityCommand;
+import com.zioneer.robotscheduler.core.fleet.NavigateCommand;
+import com.zioneer.robotscheduler.core.fleet.StopCommand;
+import com.zioneer.robotscheduler.core.fleet.TaskControlCommand;
 import com.zioneer.robotscheduler.rms.client.model.RmsCommandResult;
 import com.zioneer.robotscheduler.rms.client.model.RmsInventoryRobot;
 import com.zioneer.robotscheduler.rms.client.model.RmsRobotStatus;
@@ -100,39 +104,36 @@ public class MockRobotManagementClient implements RobotManagementClient {
     }
 
     @Override
-    public RmsCommandResult navigate(String robotCode, int cmdId, String mapName,
-                                     double x, double y, double yaw,
-                                     Double speedLimit, Map<String, Object> description) {
-        commandLog.add("navigate:" + robotCode + ":" + cmdId);
+    public RmsCommandResult navigate(NavigateCommand command) {
+        commandLog.add("navigate:" + command.robotCode() + ":" + command.cmdId());
         return acceptOrReject();
     }
 
     @Override
-    public RmsCommandResult startActivity(String robotCode, int cmdId, String activity, String label,
-                                          Map<String, Object> description) {
-        commandLog.add("start-activity:" + robotCode + ":" + cmdId + ":" + activity);
+    public RmsCommandResult startActivity(ActivityCommand command) {
+        commandLog.add("start-activity:" + command.robotCode() + ":" + command.cmdId() + ":" + command.activity());
         return acceptOrReject();
     }
 
     @Override
-    public RmsCommandResult stop(String robotCode, int runningCmdId, int stopCmdId, String bodyTaskId) {
-        commandLog.add("stop:" + robotCode + ":" + runningCmdId + "->" + stopCmdId
-                + (bodyTaskId == null ? "" : ":" + bodyTaskId));
-        if (noActiveTaskOnStop.remove(robotCode)) {
+    public RmsCommandResult stop(StopCommand command) {
+        commandLog.add("stop:" + command.robotCode() + ":" + command.runningCmdId() + "->" + command.stopCmdId()
+                + (command.bodyTaskId() == null ? "" : ":" + command.bodyTaskId()));
+        if (noActiveTaskOnStop.remove(command.robotCode())) {
             return RmsCommandResult.accepted(Map.of("no_active_task", true));
         }
         return acceptOrReject();
     }
 
     @Override
-    public RmsCommandResult pauseTask(String robotCode, int cmdId, Map<String, Object> params) {
-        commandLog.add("pause-task:" + robotCode + ":" + cmdId);
+    public RmsCommandResult pauseTask(TaskControlCommand command) {
+        commandLog.add("pause-task:" + command.robotCode() + ":" + command.cmdId());
         return acceptOrReject();
     }
 
     @Override
-    public RmsCommandResult resumeTask(String robotCode, int cmdId, Map<String, Object> params) {
-        commandLog.add("resume-task:" + robotCode + ":" + cmdId);
+    public RmsCommandResult resumeTask(TaskControlCommand command) {
+        commandLog.add("resume-task:" + command.robotCode() + ":" + command.cmdId());
         return acceptOrReject();
     }
 

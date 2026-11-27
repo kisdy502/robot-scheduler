@@ -8,16 +8,21 @@ import com.zioneer.robotscheduler.core.map.MapManager;
 import com.zioneer.robotscheduler.core.repository.RobotRuntimeRepository;
 import com.zioneer.robotscheduler.core.repository.InMemoryRobotRuntimeRepository;
 import com.zioneer.robotscheduler.core.repository.RobotUsageSnapshot;
+
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
-/** 使用权和外部作业先持久化再确认；运行中的调度任务由重启停止对账收口，不自动重放。 */
+/**
+ * 使用权和外部作业先持久化再确认；运行中的调度任务由重启停止对账收口，不自动重放。
+ */
 @Slf4j
 @Component
 public class TaskAssignmentRegistry {
     private final Map<String, String> assignments = new HashMap<>();
-    /** owner → {取得时间, 最近心跳}（租约式所有权：孤儿占用自动回收的判据）。 */
+    /**
+     * owner → {取得时间, 最近心跳}（租约式所有权：孤儿占用自动回收的判据）。
+     */
     private final Map<String, long[]> ownerTimes = new HashMap<>();
     private final Map<String, ScheduledUse> tasks = new HashMap<>();
     private final Map<String, OperationUse> operations = new HashMap<>();
@@ -27,9 +32,13 @@ public class TaskAssignmentRegistry {
     private final MapManager maps;
     private final RobotEventMonitor eventMonitor;
 
-    public TaskAssignmentRegistry() { this(new InMemoryRobotRuntimeRepository(), null, null); }
+    public TaskAssignmentRegistry() {
+        this(new InMemoryRobotRuntimeRepository(), null, null);
+    }
 
-    /** 便捷构造（无事件监测，测试/内嵌场景）。 */
+    /**
+     * 便捷构造（无事件监测，测试/内嵌场景）。
+     */
     public TaskAssignmentRegistry(RobotRuntimeRepository repository, MapManager maps) {
         this(repository, maps, null);
     }
@@ -52,7 +61,8 @@ public class TaskAssignmentRegistry {
                 operations.put(saved.robotCode(), saved.activeOperation());
                 if (maps != null) maps.requireRecoveryMap(saved.mapName(), saved.mapVersion());
             }
-            if (saved.completedOperation() != null) completedOperations.put(saved.robotCode(), saved.completedOperation());
+            if (saved.completedOperation() != null)
+                completedOperations.put(saved.robotCode(), saved.completedOperation());
         }
         externalBusy = !operations.isEmpty();
     }
@@ -61,9 +71,9 @@ public class TaskAssignmentRegistry {
         var map = maps == null ? null : maps.activeSnapshot().orElse(null);
         long[] times = owner == null ? null
                 : ownerTimes.computeIfAbsent(owner, k -> {
-                    long now = System.currentTimeMillis();
-                    return new long[]{now, now};
-                });
+            long now = System.currentTimeMillis();
+            return new long[]{now, now};
+        });
         try {
             repository.saveUsage(new RobotUsageSnapshot(robot, owner, active, completed,
                     map == null ? null : map.mapName(), map == null ? null : map.version(),
@@ -74,10 +84,14 @@ public class TaskAssignmentRegistry {
         }
     }
 
-    private record ScheduledUse(String owner, String robot, boolean executing) { }
+    private record ScheduledUse(String owner, String robot, boolean executing) {
+    }
+
     private final Map<String, String> finishingTasks = new HashMap<>();
+
     public record OperationUse(String robotCode, String taskflowId, String operationId,
-                               String state, long startedAt, Long finishedAt) { }
+                               String state, long startedAt, Long finishedAt) {
+    }
 
     public synchronized void assign(String owner, String robot) {
         require(owner, "taskflow_id");
@@ -107,7 +121,9 @@ public class TaskAssignmentRegistry {
         log.info("机器人使用权登记: taskflow_id={} robot_code={}", owner, robot);
     }
 
-    /** 所有权心跳（租约续期）：上层业务流存续期间的任意活动都应触达；孤儿回收的判据。 */
+    /**
+     * 所有权心跳（租约续期）：上层业务流存续期间的任意活动都应触达；孤儿回收的判据。
+     */
     public synchronized void touch(String owner) {
         if (owner == null || owner.isBlank()) {
             return;
@@ -118,19 +134,25 @@ public class TaskAssignmentRegistry {
         }
     }
 
-    /** owner 取得使用权的毫秒时间戳（无占用返回 null）。 */
+    /**
+     * owner 取得使用权的毫秒时间戳（无占用返回 null）。
+     */
     public synchronized Long ownerSince(String owner) {
         long[] times = ownerTimes.get(owner);
         return times == null ? null : times[0];
     }
 
-    /** owner 最近一次心跳毫秒时间戳（无记录返回 null）。 */
+    /**
+     * owner 最近一次心跳毫秒时间戳（无记录返回 null）。
+     */
     public synchronized Long ownerHeartbeat(String owner) {
         long[] times = ownerTimes.get(owner);
         return times == null ? null : times[1];
     }
 
-    /** owner 名下是否有未终态调度任务（排队/执行中）——孤儿回收的安全门禁之一。 */
+    /**
+     * owner 名下是否有未终态调度任务（排队/执行中）——孤儿回收的安全门禁之一。
+     */
     public synchronized boolean hasActiveTasks(String owner) {
         return tasks.values().stream().anyMatch(t -> owner.equals(t.owner()));
     }
@@ -233,7 +255,9 @@ public class TaskAssignmentRegistry {
         return task == null ? null : task.owner();
     }
 
-    /** 只有基础就绪且没有外部作业时才登记实际执行，不能把外部作业期间的排队任务当成残留命令。 */
+    /**
+     * 只有基础就绪且没有外部作业时才登记实际执行，不能把外部作业期间的排队任务当成残留命令。
+     */
     public synchronized boolean beginExecution(String id) {
         ScheduledUse task = tasks.get(id);
         if (task == null || task.robot() == null || !canExecute(task.robot(), task.owner())) return false;
@@ -257,7 +281,9 @@ public class TaskAssignmentRegistry {
         tasks.remove(id);
     }
 
-    /** 写盘恢复后收口已退出的执行登记；失败期间继续阻止释放或开始外部作业。 */
+    /**
+     * 写盘恢复后收口已退出的执行登记；失败期间继续阻止释放或开始外部作业。
+     */
     @org.springframework.scheduling.annotation.Scheduled(fixedDelay = 5000)
     public synchronized void retryFinishingTasks() {
         for (var entry : Map.copyOf(finishingTasks).entrySet()) {
@@ -319,21 +345,39 @@ public class TaskAssignmentRegistry {
     }
 
     private void validateOperation(String owner, String robot, String operation) {
-        require(owner, "taskflow_id"); require(robot, "robot_code"); require(operation, "operation_id");
-        if (!owner.equals(ownerOf(robot))) throw SchedulerHttpException.conflict("claim robot before external operation");
+        require(owner, "taskflow_id");
+        require(robot, "robot_code");
+        require(operation, "operation_id");
+        if (!owner.equals(ownerOf(robot)))
+            throw SchedulerHttpException.conflict("claim robot before external operation");
     }
+
     private static boolean matches(OperationUse use, String owner, String operation) {
         return use.taskflowId().equals(owner) && use.operationId().equals(operation);
     }
+
     private static void require(String value, String field) {
         if (value == null || value.isBlank()) throw SchedulerHttpException.badRequest(field + " is required");
     }
+
     public synchronized String ownerOf(String robot) {
         return assignments.entrySet().stream().filter(e -> e.getValue().equals(robot))
                 .map(Map.Entry::getKey).findFirst().orElse(null);
     }
-    public synchronized OperationUse activeOperation(String robot) { return operations.get(robot); }
-    public boolean hasExternalOperations() { return externalBusy; }
-    public synchronized Map<String, String> snapshot() { return Map.copyOf(assignments); }
-    public synchronized boolean isAssigned(String owner) { return assignments.containsKey(owner); }
+
+    public synchronized OperationUse activeOperation(String robot) {
+        return operations.get(robot);
+    }
+
+    public boolean hasExternalOperations() {
+        return externalBusy;
+    }
+
+    public synchronized Map<String, String> snapshot() {
+        return Map.copyOf(assignments);
+    }
+
+    public synchronized boolean isAssigned(String owner) {
+        return assignments.containsKey(owner);
+    }
 }

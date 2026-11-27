@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.zioneer.robotscheduler.rms.config.RobotManagementProperties;
 import org.junit.jupiter.api.Test;
-import org.springframework.web.client.RestClient;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -38,8 +37,10 @@ class NavigationSpeedWireTest {
         try {
             RobotManagementProperties properties = new RobotManagementProperties();
             properties.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
-            HttpRobotManagementClient client = new HttpRobotManagementClient(properties, RestClient.builder(), mapper);
-            assertThat(client.navigate("R001", 42, "F1", 6, 2, 0.5, 0.3, Map.of()).isAccepted()).isTrue();
+            HttpRobotManagementClient client = new HttpRobotManagementClient(properties, mapper);
+            assertThat(client.navigate(new com.zioneer.robotscheduler.core.fleet.NavigateCommand(
+                    "R001", 42, "F1", new com.zioneer.robotscheduler.core.fleet.RobotPose(6, 2, 0.5),
+                    0.3, Map.of())).isAccepted()).isTrue();
             assertThat(request.get().path("speed_limit").asDouble()).isEqualTo(0.3);
             assertThat(request.get().path("cmd_id").asText()).isEqualTo("42");
             assertThat(request.get().path("destination").path("x").asDouble()).isEqualTo(6);
