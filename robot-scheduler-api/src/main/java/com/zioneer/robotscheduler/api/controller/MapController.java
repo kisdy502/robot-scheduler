@@ -1,8 +1,14 @@
 package com.zioneer.robotscheduler.api.controller;
 
+import com.zioneer.robotscheduler.api.dto.MapCurrentSummary;
+import com.zioneer.robotscheduler.api.dto.MapDetailData;
+import com.zioneer.robotscheduler.api.dto.MapGeoData;
+import com.zioneer.robotscheduler.api.dto.MapUploadResult;
+import com.zioneer.robotscheduler.api.dto.MapWaypointRow;
 import com.zioneer.robotscheduler.common.core.result.Result;
 import com.zioneer.robotscheduler.core.map.MapManager;
 import com.zioneer.robotscheduler.core.map.MapMetadata;
+import com.zioneer.robotscheduler.core.map.MapMetadataException;
 import com.zioneer.robotscheduler.core.map.WaypointType;
 import com.zioneer.robotscheduler.core.routing.NavigationGraph;
 import io.swagger.v3.oas.annotations.Operation;
@@ -22,9 +28,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 地图管理端点（内部管理接口：Result 信封 + multipart 上传；对外调度端点不在此处）。
@@ -42,9 +46,9 @@ public class MapController {
     private final com.zioneer.robotscheduler.api.config.MapStorageProperties storageProperties;
 
     @Operation(summary = "上传并激活地图（multipart: metadata.json 必填，map.png / map.yaml 可选附件）",
-            description = "仅 published 版本可激活；有任务绑定或交通占用（含驻留）时返回 HTTP 409 + Result 失败信封")
+            description = "仅 published 版本可激活；有任务绑定或交通占用（停止确认中）时返回 HTTP 409 + Result 失败信封")
     @PostMapping("/upload")
-    public Result<Map<String, Object>> upload(
+    public Result<MapUploadResult> upload(
             @RequestPart("metadata") MultipartFile metadataFile,
             @RequestPart(value = "pgm", required = false) MultipartFile pgmFile,
             @RequestPart(value = "yaml", required = false) MultipartFile yamlFile) throws IOException {
@@ -52,40 +56,132 @@ public class MapController {
         String pgmPath = storeAttachment(pgmFile);
         String yamlPath = storeAttachment(yamlFile);
         MapMetadata metadata = mapManager.activateFromJson(metadataJson, pgmPath, yamlPath);
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("map_name", metadata.getMapName());
-        data.put("version", metadata.getVersionInfo().getVersion());
-        data.put("floors", metadata.getFloors().size());
-        data.put("activated", true);
+        return activatedResult(metadata);
+    }
+
+    @Operation(summary = "上传地图包并激活（multipart: 地图编辑器导出的 zip 整包直传，服务端解包识别三件套）",
+            description = "识别规则：元数据=含 mapInfo 字段的 json；图片=png 优先其次 pgm；yaml=.yaml/.yml（排除 .lxmap）；"
+                    + "其余文件（如 native 机器人侧包）忽略。激活门禁与 /upload 一致（published + 无任务绑定 + 无交通占用）")
+    @PostMapping("/upload-package")
+    public Result<MapUploadResult> uploadPackage(
+            @RequestPart("package") MultipartFile packageFile) throws IOException {
+        MapPackageFiles pkg = extractMapPackage(packageFile);
+        String imageAttachment = pkg.image() == null ? null : storeBytes(pkg.imageName(), pkg.image());
+        String yamlAttachment = pkg.yaml() == null ? null : storeBytes(pkg.yamlName(), pkg.yaml());
+        MapMetadata metadata = mapManager.activateFromJson(pkg.metadataJson(), imageAttachment, yamlAttachment);
+        return activatedResult(metadata);
+    }
+
+    private Result<MapUploadResult> activatedResult(MapMetadata metadata) {
+        MapUploadResult data = new MapUploadResult();
+        data.setMapName(metadata.getMapName());
+        data.setVersion(metadata.getVersionInfo().getVersion());
+        data.setFloors(metadata.getFloors().size());
+        data.setActivated(true);
         return Result.ok(data);
+    }
+
+    /** 地图包解包识别结果（元数据原文 + 图片/yaml 字节，未识别到的为 null）。 */
+    private record MapPackageFiles(String metadataJson, String imageName, byte[] image, String yamlName, byte[] yaml) {
+    }
+
+    private static final long PACKAGE_EXTRACT_LIMIT_BYTES = 256L * 1024 * 1024;
+
+    /** 服务端解包识别（与编辑器导出包格式约定一致）；解压全部在内存完成后再落盘，无路径穿越风险。 */
+    private MapPackageFiles extractMapPackage(MultipartFile packageFile) throws IOException {
+        if (packageFile == null || packageFile.isEmpty()) {
+            throw new MapMetadataException("地图包文件为空");
+        }
+        String metadataJson = null;
+        String pngName = null;
+        byte[] png = null;
+        String pgmName = null;
+        byte[] pgm = null;
+        String yamlName = null;
+        byte[] yaml = null;
+        long extracted = 0;
+        try (java.util.zip.ZipInputStream zip = new java.util.zip.ZipInputStream(packageFile.getInputStream())) {
+            java.util.zip.ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if (entry.isDirectory()) {
+                    continue;
+                }
+                String entryName = baseName(entry.getName());
+                String name = entryName.toLowerCase();
+                boolean metadataCandidate = name.endsWith(".json") && metadataJson == null;
+                boolean imageCandidate = (name.endsWith(".png") && png == null)
+                        || (name.endsWith(".pgm") && pgm == null);
+                boolean yamlCandidate = (name.endsWith(".yaml") || name.endsWith(".yml"))
+                        && !name.contains("lxmap") && yaml == null;
+                if (!metadataCandidate && !imageCandidate && !yamlCandidate) {
+                    continue;
+                }
+                byte[] content = zip.readAllBytes();
+                extracted += content.length;
+                if (extracted > PACKAGE_EXTRACT_LIMIT_BYTES) {
+                    throw new MapMetadataException("地图包解压内容超过上限 " + PACKAGE_EXTRACT_LIMIT_BYTES + " 字节");
+                }
+                if (metadataCandidate && new String(content, StandardCharsets.UTF_8).contains("\"mapInfo\"")) {
+                    metadataJson = new String(content, StandardCharsets.UTF_8);
+                } else if (name.endsWith(".png")) {
+                    pngName = entryName;
+                    png = content;
+                } else if (name.endsWith(".pgm")) {
+                    pgmName = entryName;
+                    pgm = content;
+                } else {
+                    yamlName = entryName;
+                    yaml = content;
+                }
+            }
+        } catch (java.util.zip.ZipException e) {
+            throw new MapMetadataException("地图包不是有效的 zip 文件: " + e.getMessage(), e);
+        }
+        if (metadataJson == null) {
+            throw new MapMetadataException("地图包内未找到地图元数据 json（需含 mapInfo 字段），请确认是地图编辑器导出的地图包");
+        }
+        // 与 upload-map 工具一致：图片 png 优先，缺 png 时退回 pgm
+        String imageName = png != null ? pngName : pgmName;
+        byte[] image = png != null ? png : pgm;
+        return new MapPackageFiles(metadataJson, imageName, image, yamlName, yaml);
+    }
+
+    /** zip entry 名取末段文件名（不落盘解压，仅用于识别与附件命名；规避非法路径字符） */
+    private static String baseName(String entryName) {
+        int slash = Math.max(entryName.lastIndexOf('/'), entryName.lastIndexOf('\\'));
+        return slash >= 0 ? entryName.substring(slash + 1) : entryName;
     }
 
     @Operation(summary = "当前激活地图摘要")
     @GetMapping("/current")
-    public Result<Map<String, Object>> current() {
-        Map<String, Object> data = new LinkedHashMap<>();
+    public Result<MapCurrentSummary> current() {
         if (!mapManager.isLoaded()) {
-            data.put("loaded", false);
-            return Result.ok(data);
+            MapCurrentSummary unloaded = new MapCurrentSummary();
+            unloaded.setLoaded(false);
+            return Result.ok(unloaded);
         }
         var snapshot = mapManager.activeSnapshot().orElseThrow();
         MapMetadata metadata = snapshot.metadata();
         NavigationGraph graph = snapshot.graph();
-        data.put("loaded", true);
-        data.put("map_name", metadata.getMapName());
-        data.put("version", metadata.getVersionInfo().getVersion());
-        data.put("coordinate_system", metadata.getCoordinateSystem());
-        data.put("floors", metadata.getFloors().stream().map(floor -> Map.of(
-                "floor_id", floor.getFloorId(),
-                "name", floor.getName() == null ? "" : floor.getName(),
-                "elevation", floor.getElevation(),
-                "waypoints", floor.getWaypoints().size(),
-                "paths", floor.getPaths().size(),
-                "zones", floor.getZoneConstraints().size())).toList());
-        data.put("inter_floor_connections", metadata.getInterFloorConnections().size());
-        data.put("active_floor_id", snapshot.defaultFloorId());
-        data.put("loaded_at", snapshot.loadedAt().toEpochMilli());
-        data.put("graph_edges", graph.floorIds().size());
+        MapCurrentSummary data = new MapCurrentSummary();
+        data.setLoaded(true);
+        data.setMapName(metadata.getMapName());
+        data.setVersion(metadata.getVersionInfo().getVersion());
+        data.setCoordinateSystem(metadata.getCoordinateSystem());
+        data.setFloors(metadata.getFloors().stream().map(floor -> {
+            MapCurrentSummary.FloorSummary row = new MapCurrentSummary.FloorSummary();
+            row.setFloorId(floor.getFloorId());
+            row.setName(floor.getName() == null ? "" : floor.getName());
+            row.setElevation(floor.getElevation());
+            row.setWaypoints(floor.getWaypoints().size());
+            row.setPaths(floor.getPaths().size());
+            row.setZones(floor.getZoneConstraints().size());
+            return row;
+        }).toList());
+        data.setInterFloorConnections(metadata.getInterFloorConnections().size());
+        data.setActiveFloorId(snapshot.defaultFloorId());
+        data.setLoadedAt(snapshot.loadedAt().toEpochMilli());
+        data.setGraphEdges(graph.floorIds().size());
         return Result.ok(data);
     }
 
@@ -180,12 +276,14 @@ public class MapController {
 
     @Operation(summary = "当前地图地理信息（origin/resolution/尺寸，前端定位地图图片用）")
     @GetMapping("/current/geo")
-    public Result<Map<String, Object>> currentGeo() {
+    public Result<MapGeoData> currentGeo() {
         if (!mapManager.isLoaded()) {
-            return Result.ok(Map.of("loaded", false));
+            MapGeoData unloaded = new MapGeoData();
+            unloaded.setLoaded(false);
+            return Result.ok(unloaded);
         }
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("loaded", true);
+        MapGeoData data = new MapGeoData();
+        data.setLoaded(true);
         try {
             String yamlPath = getYamlPathFromStorage();
             if (yamlPath != null && java.nio.file.Files.exists(java.nio.file.Path.of(yamlPath))) {
@@ -197,14 +295,14 @@ public class MapController {
                                 .replaceAll("#.*\\n", "\n"))) {
                     props.load(reader);
                 }
-                data.put("resolution", Double.parseDouble(props.getProperty("resolution", "0.05").trim()));
-                data.put("width", Integer.parseInt(props.getProperty("width", "0").trim()));
-                data.put("height", Integer.parseInt(props.getProperty("height", "0").trim()));
+                data.setResolution(Double.parseDouble(props.getProperty("resolution", "0.05").trim()));
+                data.setWidth(Integer.parseInt(props.getProperty("width", "0").trim()));
+                data.setHeight(Integer.parseInt(props.getProperty("height", "0").trim()));
                 // origin: [-16.4, -18.75, 0.0]
                 String originStr = props.getProperty("origin", "[0, 0, 0]").replaceAll("[\\[\\]]", "").trim();
                 String[] parts = originStr.split(",");
-                data.put("origin_x", Double.parseDouble(parts[0].trim()));
-                data.put("origin_y", Double.parseDouble(parts[1].trim()));
+                data.setOriginX(Double.parseDouble(parts[0].trim()));
+                data.setOriginY(Double.parseDouble(parts[1].trim()));
             }
         } catch (Exception e) {
             log.warn("地图 geo 信息解析失败: {}", e.getMessage());
@@ -274,57 +372,59 @@ public class MapController {
 
     @Operation(summary = "当前地图完整详情（含路径/区域，前端地图渲染数据源）")
     @GetMapping("/current/detail")
-    public Result<Map<String, Object>> currentDetail() {
+    public Result<MapDetailData> currentDetail() {
         if (!mapManager.isLoaded()) {
-            return Result.ok(Map.of("loaded", false));
+            MapDetailData unloaded = new MapDetailData();
+            unloaded.setLoaded(false);
+            return Result.ok(unloaded);
         }
         MapMetadata metadata = mapManager.activeMetadata().orElseThrow();
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("loaded", true);
-        data.put("map_name", metadata.getMapName());
-        data.put("version", metadata.getVersionInfo().getVersion());
-        data.put("floors", metadata.getFloors().stream().map(floor -> {
-            Map<String, Object> f = new LinkedHashMap<>();
-            f.put("floor_id", floor.getFloorId());
-            f.put("name", floor.getName() == null ? "" : floor.getName());
-            f.put("waypoints", floor.getWaypoints().stream().map(wp -> {
-                Map<String, Object> w = new LinkedHashMap<>();
-                w.put("id", wp.getId());
-                w.put("name", wp.getName());
-                w.put("type", wp.getType().wireName());
-                w.put("x", wp.getX());
-                w.put("y", wp.getY());
-                w.put("theta", wp.getTheta());
+        MapDetailData data = new MapDetailData();
+        data.setLoaded(true);
+        data.setMapName(metadata.getMapName());
+        data.setVersion(metadata.getVersionInfo().getVersion());
+        data.setFloors(metadata.getFloors().stream().map(floor -> {
+            MapDetailData.FloorDetail f = new MapDetailData.FloorDetail();
+            f.setFloorId(floor.getFloorId());
+            f.setName(floor.getName() == null ? "" : floor.getName());
+            f.setWaypoints(floor.getWaypoints().stream().map(wp -> {
+                MapDetailData.WaypointDetail w = new MapDetailData.WaypointDetail();
+                w.setId(wp.getId());
+                w.setName(wp.getName());
+                w.setType(wp.getType().wireName());
+                w.setX(wp.getX());
+                w.setY(wp.getY());
+                w.setTheta(wp.getTheta());
                 return w;
             }).toList());
-            f.put("paths", floor.getPaths().stream().map(p -> {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("id", p.getId());
-                item.put("from", p.getFrom());
-                item.put("to", p.getTo());
-                item.put("waypoints", p.getWaypoints());
-                item.put("bidirectional", p.isBidirectional());
-                item.put("max_speed", p.getMaxSpeed());
-                item.put("segments", p.getSegments().stream().map(seg -> {
-                    Map<String, Object> s = new LinkedHashMap<>();
-                    s.put("seq", seg.getSeq());
-                    s.put("from", seg.getFrom());
-                    s.put("to", seg.getTo());
-                    s.put("segment_type", seg.getSegmentType());
-                    s.put("control_points", seg.getControlPoints());
-                    s.put("back_up", seg.isBackUp());
-                    s.put("reverse", seg.isReverse());
+            f.setPaths(floor.getPaths().stream().map(p -> {
+                MapDetailData.PathDetail item = new MapDetailData.PathDetail();
+                item.setId(p.getId());
+                item.setFrom(p.getFrom());
+                item.setTo(p.getTo());
+                item.setWaypoints(p.getWaypoints());
+                item.setBidirectional(p.isBidirectional());
+                item.setMaxSpeed(p.getMaxSpeed());
+                item.setSegments(p.getSegments().stream().map(seg -> {
+                    MapDetailData.SegmentDetail s = new MapDetailData.SegmentDetail();
+                    s.setSeq(seg.getSeq());
+                    s.setFrom(seg.getFrom());
+                    s.setTo(seg.getTo());
+                    s.setSegmentType(seg.getSegmentType());
+                    s.setControlPoints(seg.getControlPoints());
+                    s.setBackUp(seg.isBackUp());
+                    s.setReverse(seg.isReverse());
                     return s;
                 }).toList());
                 return item;
             }).toList());
-            f.put("zones", floor.getZoneConstraints().stream().map(z -> {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("id", z.getId());
-                item.put("name", z.getName());
-                item.put("type", z.getType());
-                item.put("max_speed", z.getMaxSpeed());
-                item.put("vertices", z.getVertices());
+            f.setZones(floor.getZoneConstraints().stream().map(z -> {
+                MapDetailData.ZoneDetail item = new MapDetailData.ZoneDetail();
+                item.setId(z.getId());
+                item.setName(z.getName());
+                item.setType(z.getType());
+                item.setMaxSpeed(z.getMaxSpeed());
+                item.setVertices(z.getVertices());
                 return item;
             }).toList());
             return f;
@@ -334,7 +434,7 @@ public class MapController {
 
     @Operation(summary = "当前地图点位查询（联调/调试用，支持按楼层与类型过滤）")
     @GetMapping("/current/waypoints")
-    public Result<List<Map<String, Object>>> waypoints(
+    public Result<List<MapWaypointRow>> waypoints(
             @Parameter(description = "楼层 ID，默认当前激活楼层")
             @RequestParam(name = "floor_id", required = false) String floorId,
             @Parameter(description = "点位类型过滤，如 charge/parking/workstation")
@@ -349,14 +449,14 @@ public class MapController {
                 ? allWaypoints(graph, targetFloor)
                 : graph.waypointsByType(targetFloor, WaypointType.fromWireName(type));
         return Result.ok(waypoints.stream().map(waypoint -> {
-            Map<String, Object> row = new LinkedHashMap<>();
-            row.put("id", waypoint.getId());
-            row.put("name", waypoint.getName());
-            row.put("floor_id", targetFloor);
-            row.put("x", waypoint.getX());
-            row.put("y", waypoint.getY());
-            row.put("theta", waypoint.getTheta());
-            row.put("type", waypoint.getType().wireName());
+            MapWaypointRow row = new MapWaypointRow();
+            row.setId(waypoint.getId());
+            row.setName(waypoint.getName());
+            row.setFloorId(targetFloor);
+            row.setX(waypoint.getX());
+            row.setY(waypoint.getY());
+            row.setTheta(waypoint.getTheta());
+            row.setType(waypoint.getType().wireName());
             return row;
         }).toList());
     }
@@ -373,10 +473,14 @@ public class MapController {
         if (file == null || file.isEmpty()) {
             return null;
         }
+        return storeBytes(file.getOriginalFilename(), file.getBytes());
+    }
+
+    private String storeBytes(String filename, byte[] content) throws IOException {
         Path dir = Path.of(storageProperties.getAttachmentDir());
         Files.createDirectories(dir);
-        Path target = dir.resolve(System.currentTimeMillis() + "_" + file.getOriginalFilename());
-        Files.write(target, file.getBytes());
+        Path target = dir.resolve(System.currentTimeMillis() + "_" + filename);
+        Files.write(target, content);
         return target.toString();
     }
 }

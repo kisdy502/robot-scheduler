@@ -24,6 +24,11 @@ spring:
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
       timeout: 3s
+  servlet:
+    multipart:
+      # 地图包整包直传（编辑器导出 zip 含机器人侧 native 包可达数十 MB；Spring 默认 1MB 会拒）
+      max-file-size: ${MAP_UPLOAD_MAX_FILE_SIZE:64MB}
+      max-request-size: ${MAP_UPLOAD_MAX_REQUEST_SIZE:64MB}
 
 mybatis-plus:
   configuration:
