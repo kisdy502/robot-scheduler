@@ -5,6 +5,8 @@
 # 停止：新建空文件 logs\sim-stress.stop
 param(
     [string]$LaneRobot = "",
+    # 父模式车道过滤：仅 robot_name 以此前缀开头的机器人参与压测（mock=RB_SIM，排除真机）
+    [string]$RobotNamePrefix = "",
     [int]$GapSeconds = 3,
     [int]$MaxRounds = 100000,
     [int]$LowBatteryPercent = 20,
@@ -352,8 +354,9 @@ function Run-Lane([string]$Robot) {
             # 质检任务不带——作业动作在目标点执行，完成后走二段移动让位（见 action 段）
             $endPointJson = ""
             if ($type -eq "move") {
-                $home = Select-NearestHome $wp $wpHome
-                if ($null -ne $home) { $endPointJson = ',"parameters":{"end_point":"' + $home.id + '"}' }
+                # $home 是 PS 只读自动变量（$HOME），赋值会静默失败导致取值恒空——必须用普通变量名
+                $homeWp = Select-NearestHome $wp $wpHome
+                if ($null -ne $homeWp) { $endPointJson = ',"parameters":{"end_point":"' + $homeWp.id + '"}' }
             }
             $gotoBody = ('{"taskflow_id":"' + $tf + '","task_id":"' + $taskId + '","robot_code":"' + $Robot + '","nav_target_point":"' + $wp.id + '"' + $endPointJson + '}')
             $r = Post-Json "$Scheduler/api/v1/scheduler/goto-place" $gotoBody
@@ -399,12 +402,12 @@ function Run-Lane([string]$Robot) {
                 # 模拟"作业完成离开作业点"（真实业务流 end_point 语义）：质检完 → 二段移动去就近归巢，
                 # 释放作业点占用——否则 15 台做完一轮就把 9 个作业点塞死（全场卡死根因）
                 if (-not $failReason) {
-                    $home = Select-NearestHome $wp $wpHome
-                    if ($null -ne $home) {
+                    $homeWp = Select-NearestHome $wp $wpHome
+                    if ($null -ne $homeWp) {
                         $tf2 = New-TaskFlowId
                         $taskId2 = "$tf2$(New-BizTs)"
                         $stage = "move2"
-                        $gotoBody2 = ('{"taskflow_id":"' + $tf + '","task_id":"' + $taskId2 + '","robot_code":"' + $Robot + '","nav_target_point":"' + $home.id + '"}')
+                        $gotoBody2 = ('{"taskflow_id":"' + $tf + '","task_id":"' + $taskId2 + '","robot_code":"' + $Robot + '","nav_target_point":"' + $homeWp.id + '"}')
                         $r2g = Post-Json "$Scheduler/api/v1/scheduler/goto-place" $gotoBody2
                         if (-not $r2g.ok) {
                             $failReason = "standby goto HTTP " + $r2g.status + ": " + (DetailOf $r2g.body $r2g.raw)
@@ -495,8 +498,13 @@ function Run-Parent {
     New-Item -ItemType Directory -Path (Split-Path $ResultFile) -Force | Out-Null
     "" | Out-File $ResultFile -Encoding UTF8
     $j = Get-Json "$Scheduler/api/v1/runtime/fleets/snapshot"
-    $online = @($j.data.robots | Where-Object { $_.online_status -eq "online" } | Select-Object -ExpandProperty robot_code)
+    $onlineRobots = @($j.data.robots | Where-Object { $_.online_status -eq "online" })
+    if ($RobotNamePrefix -ne "") {
+        $onlineRobots = @($onlineRobots | Where-Object { $_.robot_name -like "$RobotNamePrefix*" })
+    }
+    $online = @($onlineRobots | Select-Object -ExpandProperty robot_code)
     if ($online.Count -eq 0) { Write-Output "no online robot, exit"; return }
+    if ($RobotNamePrefix -ne "") { Write-Output ("[stress] lane filter: robot_name like {0}* (real robots excluded)" -f $RobotNamePrefix) }
     Write-Output ("[stress] online robots: " + ($online -join ", "))
     $procs = @()
     foreach ($code in $online) {
