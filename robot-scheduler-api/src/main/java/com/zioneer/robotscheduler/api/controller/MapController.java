@@ -3,6 +3,8 @@ package com.zioneer.robotscheduler.api.controller;
 import com.zioneer.robotscheduler.api.dto.MapCurrentSummary;
 import com.zioneer.robotscheduler.api.dto.MapDetailData;
 import com.zioneer.robotscheduler.api.dto.MapGeoData;
+import com.zioneer.robotscheduler.api.dto.MapSwitchAcceptData;
+import com.zioneer.robotscheduler.api.dto.MapSwitchStatusData;
 import com.zioneer.robotscheduler.api.dto.MapUploadResult;
 import com.zioneer.robotscheduler.api.dto.MapWaypointRow;
 import com.zioneer.robotscheduler.common.core.result.Result;
@@ -16,7 +18,9 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import com.zioneer.robotscheduler.api.service.MapSwitchService;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -45,6 +49,7 @@ public class MapController {
     private final MapManager mapManager;
     private final com.zioneer.robotscheduler.api.config.MapStorageProperties storageProperties;
     private final com.zioneer.robotscheduler.core.map.MapAttachmentStore attachmentStore;
+    private final com.zioneer.robotscheduler.api.service.MapSwitchService switchService;
 
     @Operation(summary = "上传并激活地图（multipart: metadata.json 必填，map.png / map.yaml 可选附件）",
             description = "仅 published 版本可激活；有任务绑定或交通占用（停止确认中）时返回 HTTP 409 + Result 失败信封")
@@ -77,6 +82,47 @@ public class MapController {
                 : attachmentStore.put(mapName, version, pkg.yamlName(), pkg.yaml());
         MapMetadata metadata = mapManager.activateFromJson(pkg.metadataJson(), imageAttachment, yamlAttachment);
         return activatedResult(metadata);
+    }
+
+    @Operation(summary = "异步切图（层次 2：立即受理，后台排空运行中任务后自动激活）",
+            description = "202 语义：立即返回 switch_id 受理。调度后台对执行中任务安全停止、"
+                    + "失联占用自动降级，收口后激活新图。进度查询 GET /maps/switch-request/{switch_id}；"
+                    + "排空超时（默认 300s，可配）返回 failed + 阻塞机器人列表")
+    @PostMapping("/switch-request")
+    public org.springframework.http.ResponseEntity<Result<MapSwitchAcceptData>> switchRequest(
+            @RequestPart("package") MultipartFile packageFile) throws IOException {
+        MapPackageFiles pkg = extractMapPackage(packageFile);
+        String mapName = mapManager.peekMapName(pkg.metadataJson());
+        String version = mapManager.peekVersion(pkg.metadataJson());
+        String imageAttachment = pkg.image() == null ? null
+                : attachmentStore.put(mapName, version, pkg.imageName(), pkg.image());
+        String yamlAttachment = pkg.yaml() == null ? null
+                : attachmentStore.put(mapName, version, pkg.yamlName(), pkg.yaml());
+        String switchId = switchService.accept(new MapSwitchService.PendingPackage(
+                pkg.metadataJson(), imageAttachment, yamlAttachment));
+        MapSwitchAcceptData data = new MapSwitchAcceptData();
+        data.setSwitchId(switchId);
+        data.setMapName(mapName);
+        data.setVersion(version);
+        return org.springframework.http.ResponseEntity.accepted().body(Result.ok(data));
+    }
+
+    @Operation(summary = "异步切图进度查询", description = "phase: pending/draining/switching/done/failed；"
+            + "failed 携带 message 与 blocking_robots（排空超时的阻塞明细）")
+    @GetMapping("/switch-request/{switchId}")
+    public Result<MapSwitchStatusData> switchStatus(@PathVariable String switchId) {
+        MapSwitchService.SwitchState state = switchService.status(switchId);
+        if (state == null) {
+            throw new com.zioneer.robotscheduler.core.dispatch.SchedulerHttpException(404, "切换请求不存在: " + switchId);
+        }
+        MapSwitchStatusData data = new MapSwitchStatusData();
+        data.setSwitchId(switchId);
+        data.setPhase(state.phase().name().toLowerCase());
+        data.setMessage(state.message());
+        data.setAcceptedAt(state.acceptedAtMillis());
+        data.setUpdatedAt(state.updatedAtMillis());
+        data.setBlockingRobots(state.blockingRobots());
+        return Result.ok(data);
     }
 
     private Result<MapUploadResult> activatedResult(MapMetadata metadata) {

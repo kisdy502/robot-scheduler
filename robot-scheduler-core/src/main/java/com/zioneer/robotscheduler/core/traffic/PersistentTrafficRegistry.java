@@ -133,6 +133,22 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
         return change(robot, () -> delegate.confirmStopped(robot, point, segment));
     }
     @Override
+    public synchronized java.util.List<String> degradeStaleStopHolds(long timeoutMillis) {
+        java.util.List<String> degraded = delegate.degradeStaleStopHolds(timeoutMillis);
+        // 降级落盘：释放的预约必须同步清库，否则重启恢复把冻结复活（0.5.0 触发④教训）
+        var map = maps.activeSnapshot().orElse(null);
+        for (String robot : degraded) {
+            try {
+                repository.saveTraffic(new TrafficSnapshot(robot, Set.of(), Set.of(),
+                        null, null, false, false, 0,
+                        map == null ? null : map.mapName(), map == null ? null : map.version()));
+            } catch (RuntimeException failure) {
+                log.warn("停止确认降级落库失败（重启后将重新降级）: robot_code={}", robot, failure);
+            }
+        }
+        return degraded;
+    }
+    @Override
     public synchronized boolean isAwaitingStop(String robot) { return delegate.isAwaitingStop(robot); }
     @Override
     public synchronized boolean isStopAccepted(String robot) { return delegate.isStopAccepted(robot); }

@@ -118,6 +118,11 @@ robot:
       minio-access-key: ${MAP_MINIO_ACCESS_KEY:minioadmin}
       minio-secret-key: ${MAP_MINIO_SECRET_KEY:minioadmin}
       minio-bucket: ${MAP_MINIO_BUCKET:robot-scheduler-map-attachments}
+      # ---- 异步切图（POST /maps/switch-request：202 受理，后台排空自动激活）----
+      # 排空超时（秒）：执行中任务停止确认未收口时 failed + 阻塞机器人列表
+      switch-drain-timeout-seconds: ${MAP_SWITCH_DRAIN_TIMEOUT:300}
+      # 失联停止确认超时降级（毫秒）：stopHolds 挂起超时释放冻结预约（保留驻留障碍，不挡切图）
+      stop-hold-degrade-millis: ${MAP_STOP_HOLD_DEGRADE_MILLIS:600000}
 
 springdoc:
   swagger-ui:

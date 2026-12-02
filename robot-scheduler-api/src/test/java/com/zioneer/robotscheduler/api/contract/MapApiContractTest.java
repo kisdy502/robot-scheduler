@@ -4,6 +4,9 @@ import com.zioneer.robotscheduler.api.config.ApiExceptionHandler;
 import com.zioneer.robotscheduler.api.config.MapExceptionHandler;
 import com.zioneer.robotscheduler.api.config.MapStorageProperties;
 import com.zioneer.robotscheduler.api.controller.MapController;
+import com.zioneer.robotscheduler.api.service.MapSwitchService;
+import com.zioneer.robotscheduler.core.fleet.TaskAssignmentRegistry;
+import com.zioneer.robotscheduler.core.traffic.InMemoryTrafficRegistry;
 import com.zioneer.robotscheduler.common.core.error.ErrorCode;
 import com.zioneer.robotscheduler.core.map.LocalMapAttachmentStore;
 import com.zioneer.robotscheduler.core.map.MapManager;
@@ -20,6 +23,7 @@ import java.nio.file.Path;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -42,7 +46,7 @@ class MapApiContractTest {
     void uploadWhileBound_returns409Result_thenSucceedsAfterRelease() throws Exception {
         MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
         manager.activateFromJson(MAP, null, null);
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore()))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore(), switchService(manager)))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         try (var binding = manager.bindTask()) {
             mvc.perform(multipart("/api/v1/maps/upload").file(metadata(MAP.replace("v1", "v2"))))
@@ -62,7 +66,7 @@ class MapApiContractTest {
     @Test
     void draftMap_returns400Result() throws Exception {
         MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore()))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore(), switchService(manager)))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         mvc.perform(multipart("/api/v1/maps/upload").file(metadata(MAP.replace("published", "draft"))))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(10000))
@@ -76,7 +80,7 @@ class MapApiContractTest {
         manager.activateFromJson(MAP, null, null);
         MapStorageProperties props = new MapStorageProperties();
         props.setAttachmentDir(attachmentDir.toString());
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, props, testStore(attachmentDir)))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, props, testStore(attachmentDir), switchService(manager)))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         byte[] pkg = zipOf(
                 "map_info.json", MAP.replace("v1", "v2").getBytes(StandardCharsets.UTF_8),
@@ -118,7 +122,7 @@ class MapApiContractTest {
         MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
         MapStorageProperties props = new MapStorageProperties();
         props.setAttachmentDir(attachmentDir.toString());
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, props, testStore()))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, props, testStore(), switchService(manager)))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         byte[] pkg = zipOf(
                 "global_map.png", "fake-png".getBytes(StandardCharsets.UTF_8),
@@ -133,7 +137,7 @@ class MapApiContractTest {
     @Test
     void uploadPackage_notZipFile_returns400() throws Exception {
         MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore()))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore(), switchService(manager)))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         mvc.perform(multipart("/api/v1/maps/upload-package").file(new MockMultipartFile("package",
                         "map.zip", "application/zip", "not-a-zip".getBytes(StandardCharsets.UTF_8))))
@@ -157,7 +161,66 @@ class MapApiContractTest {
         return new LocalMapAttachmentStore(java.nio.file.Path.of("target/test-attachments"));
     }
 
+    private static MapSwitchService switchService(com.zioneer.robotscheduler.core.map.MapManager manager) {
+        return new MapSwitchService(manager, testStore(),
+                new TaskAssignmentRegistry(new com.zioneer.robotscheduler.core.repository.InMemoryRobotRuntimeRepository(), null),
+                new InMemoryTrafficRegistry());
+    }
+
     private static LocalMapAttachmentStore testStore(java.nio.file.Path dir) {
         return new LocalMapAttachmentStore(dir);
+    }
+
+    /** 异步切图：202 受理 + 进度查询（无占用时直接排空完成激活）。 */
+    @Test
+    void switchRequest_acceptsAndCompletesAsync() throws Exception {
+        MapArchiveRepository archiveRepo = mock(MapArchiveRepository.class);
+        org.mockito.Mockito.when(archiveRepo.findByMapNameAndVersion(anyString(), anyString()))
+                .thenReturn(java.util.Optional.empty());
+        MapManager manager = new MapManager(new MapMetadataParser(), archiveRepo);
+        manager.activateFromJson(MAP, null, null);
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(),
+                testStore(), switchService(manager)))
+                .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
+        byte[] pkg = zipOf(
+                "map_info.json", MAP.replace("v1", "v3").getBytes(StandardCharsets.UTF_8),
+                "global_map.yaml", "resolution: 0.05".getBytes(StandardCharsets.UTF_8));
+        var accepted = mvc.perform(multipart("/api/v1/maps/switch-request")
+                        .file(new MockMultipartFile("package", "map.zip", "application/zip", pkg)))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value(0))
+                .andExpect(jsonPath("$.data.switch_id").isNotEmpty()).andReturn();
+        String switchId = com.jayway.jsonpath.JsonPath.read(
+                accepted.getResponse().getContentAsString(), "$.data.switch_id");
+        // 排空（无占用立即通过）→ 激活 → done；轮询上限 5s
+        long deadline = System.currentTimeMillis() + 5000;
+        String phase = null;
+        while (System.currentTimeMillis() < deadline) {
+            var body = mvc.perform(get("/api/v1/maps/switch-request/" + switchId))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.data.switch_id").value(switchId))
+                    .andReturn().getResponse().getContentAsString();
+            phase = com.jayway.jsonpath.JsonPath.read(body, "$.data.phase");
+            if ("done".equals(phase) || "failed".equals(phase)) {
+                break;
+            }
+            Thread.sleep(200);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals("done", phase, "异步切图应完成激活");
+        mvc.perform(get("/api/v1/maps/current"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.version").value("v3"));
+    }
+
+    /** 异步切图进度查询：不存在的 switchId 返回 404（FastAPI 信封）。 */
+    @Test
+    void switchRequest_unknownIdReturns404() throws Exception {
+        MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
+        manager.activateFromJson(MAP, null, null);
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(),
+                testStore(), switchService(manager)))
+                .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
+        mvc.perform(get("/api/v1/maps/switch-request/missing-id"))
+                .andExpect(status().isNotFound());
     }
 }

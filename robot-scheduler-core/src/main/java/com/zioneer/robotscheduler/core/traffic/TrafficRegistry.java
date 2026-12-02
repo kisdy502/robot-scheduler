@@ -80,6 +80,14 @@ public interface TrafficRegistry {
     boolean confirmStopped(String robotCode, String waypointId, String segmentId);
 
     /**
+     * 失联停止确认超时降级：挂起超时的 stopHolds 释放冻结预约（保留驻留障碍，
+     * 降级后不挡切图）。返回本次降级的机器人列表。
+     */
+    default java.util.List<String> degradeStaleStopHolds(long timeoutMillis) {
+        return java.util.List.of();
+    }
+
+    /**
      * 清理可释放的路线预约；不强制解除停止确认保留或物理驻留。
      */
     default void clearAll() {

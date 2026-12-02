@@ -28,8 +28,10 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
     /** 静止机器人驻留段：robotCode → 吸附 segment id（机器人停在路段中间的障碍化）。 */
     private final Map<String, String> dwellSegmentByRobot = new ConcurrentHashMap<>();
 
-    /** 停止确认标记：false=停止请求尚未送达，true=已接受、仍待位置帧确认。 */
-    private final Map<String, Boolean> stopHolds = new ConcurrentHashMap<>();
+    /** 停止确认挂起时刻（robot → 进入停止确认的 ms；0=重启恢复，从重启时起算超时）。 */
+    private final Map<String, Long> stopHoldsAt = new ConcurrentHashMap<>();
+    /** 停止请求已送达标记（挂起时刻之外的第二阶段状态）。 */
+    private final Map<String, Boolean> stopAcceptedByRobot = new ConcurrentHashMap<>();
 
     /** 审计出口（可选，装配层注入）。 */
     private volatile TrafficEventSink eventSink = TrafficEventSink.NOOP;
@@ -57,7 +59,8 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
         }
         dwellWaypointByRobot.remove(robot);
         dwellSegmentByRobot.remove(robot);
-        stopHolds.remove(robot);
+        stopHoldsAt.remove(robot);
+        stopAcceptedByRobot.remove(robot);
         if (!state.segmentIds().isEmpty() || !state.waypointIds().isEmpty()) {
             occupationByRobot.put(robot, new OccupiedResources(new HashSet<>(state.segmentIds()),
                     new HashSet<>(state.waypointIds()), state.acquiredAtMillis()));
@@ -66,7 +69,10 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
         }
         if (state.dwellWaypointId() != null) dwellWaypointByRobot.put(robot, state.dwellWaypointId());
         if (state.dwellSegmentId() != null) dwellSegmentByRobot.put(robot, state.dwellSegmentId());
-        if (state.awaitingStop()) stopHolds.put(robot, state.stopAccepted());
+        if (state.awaitingStop()) {
+            stopHoldsAt.put(robot, 0L);
+            if (state.stopAccepted()) stopAcceptedByRobot.put(robot, true);
+        }
     }
 
     private void audit(String robotCode, String action, List<String> resourceIds) {
@@ -198,36 +204,68 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
 
     @Override
     public synchronized boolean retainUntilStopped(String robotCode, String reason) {
-        if (stopHolds.putIfAbsent(robotCode, false) != null) return false;
+        if (stopHoldsAt.putIfAbsent(robotCode, System.currentTimeMillis()) != null) return false;
         audit(robotCode, "HOLD_UNTIL_STOPPED", List.of(), reason);
         return true;
     }
 
     @Override
     public boolean isAwaitingStop(String robotCode) {
-        return robotCode != null && stopHolds.containsKey(robotCode);
+        return robotCode != null && stopHoldsAt.containsKey(robotCode);
     }
 
     @Override
     public synchronized void markStopAccepted(String robotCode) {
-        stopHolds.computeIfPresent(robotCode, (robot, accepted) -> true);
+        if (stopHoldsAt.containsKey(robotCode)) stopAcceptedByRobot.put(robotCode, true);
     }
 
     @Override
     public boolean isStopAccepted(String robotCode) {
-        return Boolean.TRUE.equals(stopHolds.get(robotCode));
+        return Boolean.TRUE.equals(stopAcceptedByRobot.get(robotCode));
     }
 
     @Override
     public synchronized boolean confirmStopped(String robotCode, String waypointId, String segmentId) {
         if (!isStopAccepted(robotCode) || (waypointId == null && segmentId == null)) return false;
-        stopHolds.remove(robotCode);
+        stopHoldsAt.remove(robotCode);
+        stopAcceptedByRobot.remove(robotCode);
         // 同一把锁内先接续物理驻留，再释放未来预约，其他机器人不会拿到空档。
         updateDwell(robotCode, waypointId, segmentId);
         doReleaseAll(robotCode);
         audit(robotCode, "STOP_CONFIRMED", List.of());
         return true;
     }
+
+    /**
+     * 失联停止确认超时降级：挂起超过 timeoutMillis 且机器人仍处停止确认时，
+     * 释放冻结的路线预约（物理上它早已不在移动），保留既有驻留为障碍——
+     * 降级后不再算切图阻塞项（hasBlockingOccupations 不含）。
+     * 触发场景（2026-12-01/02 四种触发实录）：机器人失联/地图不一致/被杀进程
+     * 挂起 stopHolds 后永远无法静止帧确认，切图门禁被永久卡死。
+     *
+     * @return 本次实际降级的机器人列表（审计用）
+     */
+    @Override
+    public synchronized List<String> degradeStaleStopHolds(long timeoutMillis) {
+        long now = System.currentTimeMillis();
+        List<String> degraded = new java.util.ArrayList<>();
+        for (var entry : Map.copyOf(stopHoldsAt).entrySet()) {
+            long heldAt = entry.getValue() == 0 ? degradeBaselineMillis : entry.getValue();
+            if (now - heldAt >= timeoutMillis) {
+                String robot = entry.getKey();
+                stopHoldsAt.remove(robot);
+                stopAcceptedByRobot.remove(robot);
+                doReleaseAll(robot);
+                audit(robot, "STOP_HOLD_DEGRADED", List.of(),
+                        "停止确认超时降级（挂起 " + (now - heldAt) / 1000 + "s），释放冻结预约，保留驻留障碍");
+                degraded.add(robot);
+            }
+        }
+        return degraded;
+    }
+
+    /** 降级基线（启动时刻）：重启恢复的挂起（heldAt=0）从此时刻起算超时。 */
+    private volatile long degradeBaselineMillis = System.currentTimeMillis();
 
     private void doReleaseAll(String robotCode) {
         OccupiedResources resources = occupationByRobot.remove(robotCode);
@@ -410,7 +448,7 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
 
     @Override
     public synchronized boolean hasBlockingOccupations() {
-        return !occupationByRobot.isEmpty() || !stopHolds.isEmpty();
+        return !occupationByRobot.isEmpty() || !stopHoldsAt.isEmpty();
     }
 
     @Override
@@ -420,7 +458,8 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
         waypointOwner.clear();
         dwellWaypointByRobot.clear();
         dwellSegmentByRobot.clear();
-        stopHolds.clear();
+        stopHoldsAt.clear();
+        stopAcceptedByRobot.clear();
     }
 
     @Override
@@ -446,7 +485,7 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
                     return oldRes;
                 }));
         // 即使没有路线预约，停止确认也必须对切图门禁可见。
-        stopHolds.keySet().forEach(robot -> snapshot.putIfAbsent(robot,
+        stopHoldsAt.keySet().forEach(robot -> snapshot.putIfAbsent(robot,
                 new OccupiedResources(new HashSet<>(), new HashSet<>(), System.currentTimeMillis())));
         return Collections.unmodifiableMap(snapshot);
     }
