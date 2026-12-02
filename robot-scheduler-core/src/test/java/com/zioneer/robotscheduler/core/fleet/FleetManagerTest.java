@@ -93,6 +93,7 @@ class FleetManagerTest {
     // 预期：stop 被接受且连续 3 帧静止后才释放 future-route，转占物理路段 P1、不再占 WP_B
     @Test
     void lostRobot_recoversOnlyAfterStopAcceptedAndThreeStableFrames() {
+        fleetManager.useSyncStopRetryForTest();
         mapManager.activateFromJson(SIMPLE_MAP, null, null);
         fleetManager.onStateTick(List.of(frame("R001", 0, 0, 80.0, "F1")));
         trafficRegistry.tryAcquire("R001", List.of("future-route"), java.util.Set.of("WP_B"), Duration.ofMinutes(1));
@@ -134,6 +135,7 @@ class FleetManagerTest {
     // stop 被拒绝（IMPOSSIBLE）：位置再稳也保留交通占用且不可派，stop 仅下发一次不重试
     @Test
     void stopRejected_keepsTrafficEvenWhenPositionIsStable() {
+        fleetManager.useSyncStopRetryForTest();
         mapManager.activateFromJson(SIMPLE_MAP, null, null);
         trafficRegistry.tryAcquire("R001", List.of("future-route"), java.util.Set.of("WP_B"), Duration.ofMinutes(1));
         trafficRegistry.retainUntilStopped("R001", "timeout");

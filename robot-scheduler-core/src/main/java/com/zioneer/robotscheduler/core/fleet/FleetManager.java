@@ -45,6 +45,32 @@ public class FleetManager {
     private final Map<String, StopObservation> stopObservations = new ConcurrentHashMap<>();
     private final Map<String, Long> nextStopRetryAt = new ConcurrentHashMap<>();
 
+    /**
+     * 停止确认重发线程池：批量停止风暴（30 台压测停止时实测 192 个串行 stop、单个
+     * 最慢 1.4s）曾在轮询线程里把状态帧从 1s 拖到 55s——全车队 stale 批量下线，
+     * 正在执行的任务连锁失败"导航分段未完成：机器人下线"。stop 重发必须异步，
+     * 轮询线程只做标记与确认，不动网络。
+     */
+    private final java.util.concurrent.ExecutorService stopRetryExecutor =
+            java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
+    /** 防重入：同机器人的 stop 重发只允许一个在途（帧驱动每秒可能触发）。 */
+    private final java.util.Set<String> stopRetryInFlight = ConcurrentHashMap.newKeySet();
+    /** 测试注入：同步派发使 stop 重发可确定性断言。 */
+    private volatile java.util.function.Consumer<Runnable> stopRetryDispatcherOverride;
+
+    /** 测试钩子：同步派发（生产不调用）。 */
+    void useSyncStopRetryForTest() {
+        stopRetryDispatcherOverride = task -> task.run();
+    }
+
+    private void dispatchStopRetry(Runnable task) {
+        if (stopRetryDispatcherOverride != null) {
+            stopRetryDispatcherOverride.accept(task);
+        } else {
+            stopRetryExecutor.submit(task);
+        }
+    }
+
     private record StopObservation(double x, double y, double yaw, int frames) { }
 
     /** 机器人离开充电位超过此距离（米）自动释放充电桩。 */
@@ -394,11 +420,19 @@ public class FleetManager {
         }
         if (!trafficRegistry.isStopAccepted(robot)) {
             long now = System.currentTimeMillis();
-            if (now >= nextStopRetryAt.getOrDefault(robot, 0L)) {
+            if (now >= nextStopRetryAt.getOrDefault(robot, 0L)
+                    && stopRetryInFlight.add(robot)) {
                 nextStopRetryAt.put(robot, now + STOP_RETRY_INTERVAL_MILLIS);
-                if (commandExecutor.stop(new RobotCommandExecutor.StopSpec(robot, 0, null)) == RobotCmdResult.SUCCESS) {
-                    trafficRegistry.markStopAccepted(robot);
-                }
+                dispatchStopRetry(() -> {
+                    try {
+                        if (commandExecutor.stop(new RobotCommandExecutor.StopSpec(robot, 0, null))
+                                == RobotCmdResult.SUCCESS) {
+                            trafficRegistry.markStopAccepted(robot);
+                        }
+                    } finally {
+                        stopRetryInFlight.remove(robot);
+                    }
+                });
             }
             // 本帧可能在 stop 送达前已采集，只作为停止请求触发，不计入确认帧。
             stopObservations.remove(robot);
