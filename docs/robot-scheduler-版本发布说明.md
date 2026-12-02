@@ -52,13 +52,58 @@ SELECT count(*) FROM flyway_schema_history;   -- 老库 12
 | 环境 | 时间 | 方式 | 结果 |
 |---|---|---|---|
 | 本地 dev（robot-postgres/scheduler_service） | 2026-11-27 | migrate + baselineOnMigrate | baseline@1，8 张业务表行数零变化，备份 `C:\Users\think\AppData\Local\Temp\opencode\flyway-baseline\scheduler_service_backup.sql`（6MB） |
+| **开发环境 pg15.16（10.6.43.12:31543/scheduler_service，postgres 超级用户）** | 2026-12-01 | 建库 `CREATE DATABASE scheduler_service` + migrate（全新空库，不带 baselineOnMigrate） | `robot_scheduler_flyway_history` 1 行 `1 / init scheduler core / SQL / t`；8 张业务表（t_charger / t_external_activity / t_map_metadata / t_robot_event / t_robot_runtime / t_task_record / t_task_state / t_traffic_event）；无数据 |
 
 ## 配置改动
 
 | 文件 | 改动 | 影响 |
 |---|---|---|
+| **本机连接 → 开发环境（2026-12-01）** | 见下方「本地连接切换」小节 | 本地 / compose 启动默认连开发环境；切回本机 docker 走 `idea` profile |
 | boot application.yml | `spring.flyway.enabled: true → false`（删除 locations/baseline-on-migrate） | **服务启动不再执行迁移**，发版必须先跑 flyway 模块再起服务（对齐 RMS 部署模式） |
 | persistence 模块 | 删除 `src/main/resources/db/migration/` 下 12 个 SQL（V1~V12，已合并进 flyway 模块） | 类路径不再携带迁移脚本；`baseline-on-migrate` 若残留 true 会因 missing 校验启动失败——已随 enabled:false 一并关闭 |
+
+### 本地连接切换：本机 docker → 开发环境（2026-12-01）
+
+本机日常开发（IDEA 无 profile 直跑 / compose / start-dev.ps1）的 PG、Redis、RMS 全部由本机 docker 切到开发环境。
+**已实测结论**：开发 PG 上 `robot_user/robot_password` 认证失败（FATAL: password authentication failed），开发库实际账号为 `postgres/postgres`；开发实例原本**没有** `scheduler_service` 库（实例上只有 robot-management-service / taskflow-management-service 等），已建库并跑 V1。
+MinIO 代码尚未接入（`MapStorageProperties` 仅注释预留），本次不涉及。
+
+| 依赖 | 本机 docker（备用，保留） | 开发环境（当前默认） |
+|---|---|---|
+| PostgreSQL | `127.0.0.1:55432` robot_user/robot_password | `10.6.43.12:31543` postgres/postgres，库 `scheduler_service`（集群内地址 `dev-postgresql.middleware.svc.cluster.local:5432`，本机不可达，仅部署用） |
+| Redis | `127.0.0.1:6379` 无密码 | `10.6.43.16:6379` 密码 `redis_asrSrT`（单节点，非哨兵；哨兵 `10.6.43.12~14:26379` 未采用） |
+| RMS | `http://127.0.0.1:18083` | `https://sz-robot-admin.zioneer.com/robot-management-service`（客户端在其后拼 `api/v1/robot-management/rmf/**`） |
+
+| 文件 | 改动 |
+|---|---|
+| boot `application.yml` | `DB_HOST/DB_PORT/DB_USERNAME/DB_PASSWORD`、`REDIS_HOST/REDIS_PASSWORD`、`RMS_BASE_URL` 的**占位符默认值**改为开发环境（环境变量仍可覆盖） |
+| boot `application-idea.yml` | **本机 docker 备用副本**，连接值原样保留；头注释标注用途，并显式 `redis.password: ""`（否则会继承主配置的开发密码，本机 redis 报 AUTH 错误） |
+| `local-dev/docker-compose.yml` | 环境变量改为开发环境；移除 `extra_hosts: host.docker.internal` |
+| `local-dev/docker-compose.local-docker.yml` | 新增，原 compose 的本机 docker 备用副本（RMS 默认仍为开发网关，与原文件一致） |
+| `scripts/start-dev.ps1` | 新增，开发环境直跑脚本 |
+| `scripts/start-local.ps1` | 保留为本机 docker 备用脚本，头注释标注（注意其账号 scheduler/scheduler 与 idea profile 的 robot_user 不一致，切回时以实际库账号为准） |
+
+**切回本机 docker**（换新电脑 / 本机 docker 就绪后）：IDEA VM 参数 `-Dspring.profiles.active=idea`；compose 用 `docker compose -f local-dev/docker-compose.local-docker.yml up -d --build`；直跑用 `scripts/start-local.ps1`。
+
+**验证方式**（换环境后逐项核对）：
+
+```sql
+-- 开发库 flyway 基线：期望 1 行 1 / init scheduler core / SQL / t
+SELECT version, description, type, success FROM robot_scheduler_flyway_history ORDER BY installed_rank;
+-- 期望 8
+SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_name LIKE 't_%';
+```
+
+```bash
+# Redis：期望 PONG
+redis-cli -h 10.6.43.16 -p 6379 -a redis_asrSrT ping
+# RMS：期望 HTTP 200 且 status=0（2026-12-01 实测 dev 上该 fleet 13 台机器人全部 offline，status/inventory 返回 robots=[] 属正常）
+curl -s "https://sz-robot-admin.zioneer.com/robot-management-service/api/v1/robot-management/rmf/fleets/RG_20260407_00001/status"
+# 服务启动后：期望 UP，日志 HikariPool 连到 10.6.43.12:31543
+curl -s http://127.0.0.1:8877/actuator/health
+```
+
+⚠️ 开发库为全新空库：无地图存档，服务以「无图模式」启动（日志 WARN「无激活地图存档且未配置地图文件」），需 `POST /api/v1/maps/upload-package` 上传地图或配置 `MAP_METADATA_PATH` 兜底；连接账号 `postgres` 为超级用户，如需最小权限可另建专用账号。
 
 ## MQ / Redis
 
@@ -78,6 +123,8 @@ SELECT count(*) FROM flyway_schema_history;   -- 老库 12
 
 ## 变更记录
 
+- 2026-12-01 dev：**本机连接切换到开发环境**——`application.yml` 占位符默认值 PG `10.6.43.12:31543`（postgres/postgres）、Redis `10.6.43.16:6379`、RMS `https://sz-robot-admin.zioneer.com/robot-management-service`；开发 PG 新建 `scheduler_service` 库并执行 flyway V1（全新空库）；本机 docker 旧连接保留在 `application-idea.yml` / `docker-compose.local-docker.yml` / `start-local.ps1` 备用；新增 `scripts/start-dev.ps1`。重启服务生效；详见「配置改动 → 本地连接切换」。
+- 2026-12-01 dev：**交管滚动窗口模型（B 线）落地**，新增配置 `robot.scheduler.traffic.allocation-mode`（默认 `full-route` 保持 0.5.0 基线行为零变化；`rolling-window` 为 openTCS 思想对比模型：初始只锁前方 K 段窗口 + 目标点，段边界扩租，扩租超时自动绕行重规划，双向车道按活动路线做对向入场预防）+ `window-segments`（默认 2）、`extend-wait-seconds`（默认 90）；可用环境变量 `TRAFFIC_ALLOCATION_MODE` / `TRAFFIC_WINDOW_SEGMENTS` / `TRAFFIC_EXTEND_WAIT_SECONDS` 覆盖。无 DB/MQ/契约改动；重启服务生效；切换 rolling-window 后观测日志出现"窗口扩租等待/扩租超时改道"为预期行为。
 - 2026-11-27 dev：RMS 客户端技术栈 RestClient → **Retrofit 2.11.0 + OkHttp 4.12.0 + converter-jackson**（请求/响应全部业务 bean；8 端点契约、三态映射、日志格式、超时语义均不变；rms-client 模块移除 spring-web 依赖）。无发布动作（纯代码内部实现替换），新增三方依赖经公司镜像拉取验证可用。
 - 2026-11-27 dev：服务端口统一改为 **8877**（application.yml 默认值 + compose 端口映射/Dockerfile EXPOSE + 全部联调脚本 + 前端 vite 代理 + api-guide）。⚠️ 网关/K8s Service/Ingress 若引用旧端口（8090/8091）需运维同步修改；重启服务与前端 dev server 生效。
 - 2026-11-27 dev：引入 robot-scheduler-flyway 模块（flyway 10.10.0），12 个开发迁移合并为 V1 基线；服务关闭启动迁移；本地 dev 库已完成 baseline（数据零改动）。

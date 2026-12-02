@@ -1,6 +1,8 @@
-# 本地联调环境：不自建基础设施，复用 qc-robot 平台栈（root-manager-platform-run/infrastructure）
-# - PostgreSQL: robot-postgres  (localhost:55432, robot_user/robot_password, 库 scheduler_service 已建好)
-# - Redis:      robot-redis     (localhost:6379, 无密码, 逻辑库 2 与其他应用隔离)
+# 本地联调环境：服务跑在本机 docker，依赖全部连开发环境（2026-12-01 由本机 docker 切换）
+# - PostgreSQL: 开发环境 pg15.16 本地直连 10.6.43.12:31543（库 scheduler_service，已建库 + flyway V1）
+# - Redis:      开发环境单节点 redis 10.6.43.16:6379（带密码，逻辑库 2 隔离）
+# - RMS:        深圳质检开发环境网关（带 /robot-management-service 路径前缀）
+# 本机 docker 旧连接备用：docker compose -f local-dev/docker-compose.local-docker.yml up -d --build
 # 用法：docker compose -f local-dev/docker-compose.yml up -d --build
 services:
   robot-scheduler:
@@ -9,13 +11,14 @@ services:
       dockerfile: Dockerfile
     container_name: robot-scheduler
     environment:
-      DB_HOST: host.docker.internal
-      DB_PORT: 55432
+      DB_HOST: 10.6.43.12
+      DB_PORT: 31543
       DB_NAME: scheduler_service
-      DB_USERNAME: robot_user
-      DB_PASSWORD: robot_password
-      REDIS_HOST: host.docker.internal
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      REDIS_HOST: 10.6.43.16
       REDIS_PORT: 6379
+      REDIS_PASSWORD: redis_asrSrT
       # 逻辑库隔离：nav-deployer=0 / RMS=1 / scheduler=2，避免共用 db0 键冲突
       SPRING_DATA_REDIS_DATABASE: "2"
       RMS_BASE_URL: ${RMS_BASE_URL:-https://sz-robot-admin.zioneer.com/robot-management-service}
@@ -24,8 +27,6 @@ services:
       TZ: Asia/Shanghai
       # 本地开发限制堆内存，避免多个 JVM 互相挤压
       JAVA_OPTS: -XX:+UseContainerSupport -Xms256m -Xmx512m -Dfile.encoding=UTF-8
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     ports:
       - "8877:8877"
     restart: unless-stopped

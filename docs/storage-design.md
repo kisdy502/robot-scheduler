@@ -4,7 +4,7 @@
 
 ## 一、PostgreSQL 表（Flyway 管理）
 
-数据库：`scheduler_service`（调度 PG 实例 55432）
+数据库：`scheduler_service`（开发环境 PG 15.16 实例 `10.6.43.12:31543`；本机 docker 备用实例 55432，见 robot-scheduler-版本发布说明.md「本地连接切换」）
 
 ### 1.1 t_task_record —— 调度请求记录（受理台账）
 

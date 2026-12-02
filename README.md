@@ -46,14 +46,16 @@
 ## 运行与调试
 
 ```bash
-# 方式一：docker compose 一键起全套
+# 方式一：docker compose 一键起全套（依赖连开发环境 PG / Redis / RMS）
 docker compose -f local-dev/docker-compose.yml up -d --build
 
-# 方式二：本地依赖 + 直跑
+# 方式二：本地依赖 + 直跑（默认即开发环境；或 scripts/start-dev.ps1）
 ./mvnw -DskipTests package
 MAP_METADATA_PATH=./local-map/map_info.json java -jar robot-scheduler-boot/target/*-exec.jar
 ```
 
+- **连接切换**：默认连开发环境（PG `10.6.43.12:31543/scheduler_service`、Redis `10.6.43.16:6379`、RMS `https://sz-robot-admin.zioneer.com/robot-management-service`）；
+  切回本机 docker 栈：IDEA 加 `-Dspring.profiles.active=idea`（`application-idea.yml`）或 `docker compose -f local-dev/docker-compose.local-docker.yml`，详见 `docs/robot-scheduler-版本发布说明.md`
 - 地图：启动兜底读 `MAP_METADATA_PATH`；生产走 `POST /api/v1/maps/upload`
 - **换图**：换 local-map 后 `TRUNCATE t_robot_runtime` 再重启（否则恢复占用版本不一致拒启）
 - 任务 GC：published 无受理 1800s 放弃；7200s 未更新归档

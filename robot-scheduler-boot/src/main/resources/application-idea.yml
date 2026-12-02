@@ -1,8 +1,9 @@
-# IDEA 本地开发 profile：内置全部依赖地址，无需配置环境变量
-# 使用：Run Configuration 的 VM 参数加 -Dspring.profiles.active=idea
-# 前提依赖（全部复用 qc-robot 平台栈 root-manager-platform-run/infrastructure）：
-#   1. PG 容器：robot-postgres（127.0.0.1:55432，robot_user/robot_password，库 scheduler_service）
-#   2. Redis：robot-redis（127.0.0.1:6379）
+# 【本机 docker 备用 profile】2026-12-01 起默认连接已切到开发环境（见 application.yml），此文件保留
+# 本机 docker 栈的全部连接参数，换新电脑 / 本机 docker 就绪后切回：-Dspring.profiles.active=idea
+# 使用：Run Configuration 的 VM 参数 -Dspring.profiles.active=idea（内置全部依赖地址，无需环境变量）
+# 指向本机 qc-robot 平台栈（root-manager-platform-run/infrastructure）：
+#   1. PG 容器 robot-postgres（127.0.0.1:55432，robot_user/robot_password，库 scheduler_service）
+#   2. Redis：robot-redis（127.0.0.1:6379，无密码）
 #   3. RMS：robot-management-service-local 容器（127.0.0.1:18083）
 server:
   port: 8877
@@ -16,6 +17,8 @@ spring:
     redis:
       host: 127.0.0.1
       port: 6379
+      # 本机 redis 无密码，必须显式清空以覆盖 application.yml 默认的开发环境密码
+      password: ""
 
 robot:
   scheduler:
