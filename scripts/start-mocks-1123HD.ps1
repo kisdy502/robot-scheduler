@@ -28,11 +28,12 @@ $homes = @($waypoints | Where-Object { $_.type -eq "parking" })
 if ($homes.Count -lt 29) { Write-Error "parking points lt 29"; exit 1 }
 $homes = $homes | Get-Random -Count $homes.Count   # shuffle
 
-# ---- 29 mocks: 26 high battery + 3 low (shuffled) ----
+# ---- 29 mocks: all high battery (charge chain excluded from traffic A/B test:
+#      low-battery auto-charge supervisor retries every 30s and its charge tasks
+#      intermittently hold the robot -> assign 409 storms pollute stress stats;
+#      charge-chain testing is a separate scenario, not mixed into traffic model comparison) ----
 $batteries = @()
-for ($i = 0; $i -lt 26; $i++) { $batteries += (Get-Random -Minimum 80 -Maximum 95) }
-$batteries += 15..19 | Get-Random -Count 3
-$batteries = $batteries | Get-Random -Count $batteries.Count
+for ($i = 0; $i -lt 29; $i++) { $batteries += (Get-Random -Minimum 80 -Maximum 95) }
 
 function Start-Mock([string]$code, [string]$sn, [string]$name, [double]$x, [double]$y, [double]$yaw, [int]$battery, [int]$port) {
   $p = Start-Process java -ArgumentList @(

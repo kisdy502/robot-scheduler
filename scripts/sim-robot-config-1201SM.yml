@@ -1,0 +1,107 @@
+# qcrobotmock 专用配置：map1201SM 小图定向交管测试（3 车场景）
+# 全单行道图（21 条 path 全部 isBidirectional=false）+ 咽喉点（P8/P2/P5/P10）
+# 与 sim-robot-config-1123HD.yml 差异：地图标识 / 出生归巢点（各台由 start-mocks-1201SM.ps1 覆盖）
+robot:
+  robot_code: RB_SIM_TEMPLATE
+  serial_no: SN_RB_SIM_TEMPLATE
+  robot_name: RB_SIM_TEMPLATE
+  robot_type: qc-robot
+  robot_type_no: ""
+  ip: 127.0.0.1
+  model: QC-MOCK-MODEL
+  hardware_version: mock-hw-1.0
+  firmware_version: mock-fw-1.0
+  client_version: 0.0.1-SNAPSHOT
+  manufacturer: zioneer-mock
+  mac_address: "00:11:22:33:44:66"
+  vendor_type_code: QC-MOCK
+  video_url: ws://127.0.0.1:8080/qc-robot/mock
+  protocol_version: v1
+  capabilities:
+    - navigate
+    - start-activity
+    - stop-task
+    - pause-task
+    - resume-task
+    - mapping
+    - quality-inspection
+    - charge
+    - return-home
+
+zenoh:
+  transport: tcp
+  endpoints:
+    # 开发环境 zenoh router
+    - tcp/10.6.43.12:30586
+  register_key: zioneer/robot-management-service/api/v1/robot-mgr/register
+  robot_key_prefix: robot-management/robots
+  query_timeout_ms: 5000
+  register: true
+  continue_without_register: false
+  namespace: qc-robot
+
+robot_management:
+  base_url: https://sz-robot-admin.zioneer.com/robot-management-service
+  enabled: true
+  group_no: RG_20260407_00001
+  group_name: RG_20260407_00001
+  request_timeout_ms: 5000
+  auth_token: ""
+  continue_on_error: true
+
+runtime:
+  heartbeat_interval_ms: 5000
+  status_interval_ms: 1000
+  run_seconds: 0
+  scheduler_threads: 4
+
+simulation:
+  auto_complete: true
+  task_complete_delay_ms: 1000
+  complete_on_start_task_types:
+    - start-activity
+  activity_complete_delay_ms: 3000
+  initial_battery_percent: 90
+  charge_complete_battery_percent: 100
+  charge_rate_percent_per_second: 10.0
+  publish_body_status_report: true
+  publish_legacy_status_report: true
+
+motion:
+  frame_id: L1
+  # 默认初始位（map1201SM H1）；各台实际初始/归巢由启动脚本命令行覆盖
+  initial_x: 11.3
+  initial_y: 1.36
+  initial_yaw: 0.0
+  linear_speed_mps: 1.0
+  angular_speed_radps: 1.5
+  arrival_tolerance: 0.05
+  home_x: 11.3
+  home_y: 1.36
+  home_yaw: 0.0
+  # map1201SM 充电位 C1（低电量返充目标）
+  charger_x: 8.79
+  charger_y: 4.58
+  charger_yaw: 0.0
+
+maps:
+  current_map_name: map1201SM
+  active_profile: map1201sm
+  entries:
+    - map_id: MAP1201SM-L1
+      map_name: map1201SM
+      metadata:
+        scene: map1201SM
+        profile: sim
+        charger_waypoint: C1
+        home_waypoint: H1
+  profiles:
+    map1201sm:
+      frame_id: L1
+      chargers:
+        C1:
+          x: 8.79
+          y: 4.58
+          yaw: 0.0
+      waypoints:
+        H1: { x: 11.3, y: 1.36, yaw: 0.0 }

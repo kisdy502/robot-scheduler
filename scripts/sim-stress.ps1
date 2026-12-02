@@ -5,7 +5,8 @@
 # 停止：新建空文件 logs\sim-stress.stop
 param(
     [string]$LaneRobot = "",
-    # 父模式车道过滤：仅 robot_name 以此前缀开头的机器人参与压测（mock=RB_SIM，排除真机）
+    # 父模式车道过滤（可选）：robot_name 前缀匹配。mock 改中文名后不要用 RB_SIM——
+    # 留空 = 全部在线机器人参战（当前车队全 mock 无真机时用空）
     [string]$RobotNamePrefix = "",
     [int]$GapSeconds = 3,
     [int]$MaxRounds = 100000,
@@ -17,7 +18,8 @@ param(
 )
 
 $Scheduler = "http://127.0.0.1:8877"
-$Rms = "http://127.0.0.1:18083"
+# RMS 直连地址（start-activity / stop / 活动查询走这里）：开发环境网关部署
+$Rms = "https://sz-robot-admin.zioneer.com/robot-management-service"
 $QcTemplate = "LAD-28-A-not-lift"
 # 充电模板：code "charge" 是上位机 RmsTemplateStore 内置兜底模板（内容不校验，全机通用）；
 # 真机平台有正式充电模板 code 时替换（如 back-charge，需预置到上位机 data/rms-templates/）
@@ -323,15 +325,29 @@ function Run-Lane([string]$Robot) {
         Ensure-Charged $Robot $wpCharge
         if (ShouldStop) { break }
         if (-not (Wait-RobotReady $Robot)) { continue }
-        # 作业类型：移动/质检 各 50%（充电由电量驱动不再随机派）
+        # 作业类型：纯移动（交管模型对比压测不带 qc——start-activity 属业务动作链路，
+        # 与交管容量无关且引入 RMS 网关时延噪声；qc 链路另行测试）
         $dice = Get-Random -Maximum 10
         $type = "move"
-        if ($dice -gt 4) { $type = "qc" }
         $wp = $null
-        # 移动目标排除充电位（占桩干扰回充链路）；作业完让位由 end_point / 二段移动负责
-        if ($type -eq "move") { $wp = ($wpAll | Where-Object { $_.type -ne "charge" }) | Get-Random }
-        elseif ($type -eq "qc") { $wp = $wpWork | Get-Random }
-        else { $wp = $wpCharge | Get-Random }
+        # 移动目标排除充电位（占桩干扰回充链路）；排除其他机器人当前驻留位置附近（0.5m 内）的目标
+        # （3 车 20 点小图上撞驻留目标概率 ~15%，快速失败会刷屏统计——那是目标
+        # 选择失败不是交管失败；被驻留目标的交管行为由专职用例验证）
+        $othersPos = @()
+        try {
+            $snap = Get-Json "$Scheduler/api/v1/runtime/fleets/snapshot"
+            $othersPos = @($snap.data.robots | Where-Object { $_.robot_code -ne $Robot -and $_.pose } |
+                ForEach-Object { @{ x = [double]$_.pose.x; y = [double]$_.pose.y } })
+        } catch { }
+        $candidates = @($wpAll | Where-Object { $_.type -ne "charge" } | Where-Object {
+            $nearDwell = $false
+            foreach ($p in $othersPos) {
+                $dx = [double]$_.x - $p.x; $dy = [double]$_.y - $p.y
+                if ([Math]::Sqrt($dx * $dx + $dy * $dy) -lt 0.5) { $nearDwell = $true; break }
+            }
+            -not $nearDwell
+        })
+        $wp = $candidates | Get-Random
         if ($null -eq $wp) { continue }
 
         $tf = New-TaskFlowId
@@ -344,6 +360,15 @@ function Run-Lane([string]$Robot) {
 
         $assignBody = ('{"taskflow_id":' + $tf + ',"task_template_type_list":["quality_inspection"],"robot_code":"' + $Robot + '"}')
         $r = Post-Json "$Scheduler/api/v1/scheduler/assign-task" $assignBody
+        if (-not $r.ok -and $r.raw -match 'unfinished') {
+            # 409 = 机器人被内部充电任务/前一任务收尾短暂占用（"稍后再试"语义）：退避重试，
+            # 不计失败轮次（内部任务间隙不应污染压测统计）
+            $backoff = 0
+            while (-not $r.ok -and $r.raw -match 'unfinished' -and $backoff -lt 5 -and -not (ShouldStop)) {
+                Start-Sleep -Seconds (15 * (++$backoff))
+                $r = Post-Json "$Scheduler/api/v1/scheduler/assign-task" $assignBody
+            }
+        }
         if (-not $r.ok) {
             $failReason = "assign HTTP " + $r.status + ": " + (DetailOf $r.body $r.raw)
         } else { $assigned = $true }

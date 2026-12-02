@@ -31,14 +31,15 @@ robot:
 zenoh:
   transport: tcp
   endpoints:
-    - tcp/127.0.0.1:7447
+    # 开发环境 zenoh router（本机 docker 已停，RMS/zenoh 全在开发机）
+    - tcp/10.6.43.12:30586
   register_key: zioneer/robot-management-service/api/v1/robot-mgr/register
   robot_key_prefix: robot-management/robots
   query_timeout_ms: 5000
   register: true
   continue_without_register: false
-  # 与 RMS zenoh-client.json5 的 namespace 一致（key 路由必需）
-  namespace: test-dispatch
+  # 与开发 RMS zenoh-client.json5 的 namespace 一致（key 路由必需）
+  namespace: qc-robot
 
 robot_management:
   base_url: http://127.0.0.1:18083
