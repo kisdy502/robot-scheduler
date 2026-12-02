@@ -297,7 +297,8 @@ class TaskExecutionEngineTest {
                 waitIntents,
                 new com.zioneer.robotscheduler.core.traffic.ActiveRouteRegistry(mapManager),
                 org.mockito.Mockito.mock(com.zioneer.robotscheduler.core.fleet.RobotEventMonitor.class), ownershipRegistry,
-                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()));
+                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()),
+                new com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties());
         engine.robotReadyTimeoutSeconds = 2;
         engine.navigationTimeoutBaseSeconds = 1;
         engine.segmentConservativeSpeedMps = 1000;
@@ -673,7 +674,8 @@ class TaskExecutionEngineTest {
                 waitIntents,
                 new com.zioneer.robotscheduler.core.traffic.ActiveRouteRegistry(mapManager),
                 org.mockito.Mockito.mock(com.zioneer.robotscheduler.core.fleet.RobotEventMonitor.class), ownershipRegistry,
-                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()));
+                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()),
+                new com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties());
         engineLong.robotReadyTimeoutSeconds = 2;
         engineLong.navigationTimeoutBaseSeconds = 5;
         engineLong.segmentConservativeSpeedMps = 1000;
@@ -711,7 +713,8 @@ class TaskExecutionEngineTest {
                 waitIntents,
                 new com.zioneer.robotscheduler.core.traffic.ActiveRouteRegistry(mapManager),
                 org.mockito.Mockito.mock(com.zioneer.robotscheduler.core.fleet.RobotEventMonitor.class), ownershipRegistry,
-                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()));
+                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()),
+                new com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties());
         engine3.robotReadyTimeoutSeconds = 2;
         engine3.navigationTimeoutBaseSeconds = 5;
         engine3.segmentConservativeSpeedMps = 1000;
@@ -770,7 +773,8 @@ class TaskExecutionEngineTest {
                 waitIntents,
                 new com.zioneer.robotscheduler.core.traffic.ActiveRouteRegistry(chargeMapManager),
                 org.mockito.Mockito.mock(com.zioneer.robotscheduler.core.fleet.RobotEventMonitor.class), ownershipRegistry,
-                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()));
+                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()),
+                new com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties());
         chargeEngine.robotReadyTimeoutSeconds = 2;
         chargeEngine.navigationTimeoutBaseSeconds = 1;
 

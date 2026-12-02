@@ -1,6 +1,7 @@
 package com.zioneer.robotscheduler.core.traffic;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -156,6 +157,33 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
     public synchronized void releaseAll(String robotCode) {
         if (isAwaitingStop(robotCode)) return;
         doReleaseAll(robotCode);
+    }
+
+    @Override
+    public synchronized void releaseResources(String robotCode, List<String> segmentIds, Set<String> waypointIds) {
+        if (isAwaitingStop(robotCode)) return;
+        OccupiedResources resources = occupationByRobot.get(robotCode);
+        if (resources == null) return;
+        List<String> releasedSegments = new ArrayList<>();
+        for (String segment : segmentIds) {
+            if (resources.segmentIds().remove(segment)) {
+                segmentOwner.remove(segment, robotCode);
+                releasedSegments.add(segment);
+            }
+        }
+        List<String> releasedWaypoints = new ArrayList<>();
+        for (String waypoint : waypointIds) {
+            if (resources.waypointIds().remove(waypoint)) {
+                waypointOwner.remove(waypoint, robotCode);
+                releasedWaypoints.add(waypoint);
+            }
+        }
+        if (!releasedSegments.isEmpty()) {
+            audit(robotCode, "RELEASE_SEGMENT", releasedSegments, "reroute shrink");
+        }
+        if (!releasedWaypoints.isEmpty()) {
+            audit(robotCode, "RELEASE_WAYPOINT", releasedWaypoints, "reroute shrink");
+        }
     }
 
     @Override
@@ -328,6 +356,37 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
             }
         }
         return null;
+    }
+
+    /** 纯任务租约持有（不含驻留）：滚动窗口推进的簿记输入。 */
+    @Override
+    public synchronized Set<String> heldSegmentsOf(String robotCode) {
+        OccupiedResources resources = occupationByRobot.get(robotCode);
+        return resources == null ? Set.of() : Set.copyOf(resources.segmentIds());
+    }
+
+    /** 在场任务租约持有者数（纯租约不含驻留）：路网水位门判据——驻留是静止障碍不算流量。 */
+    @Override
+    public synchronized int activeLeaseHolderCount() {
+        return (int) occupationByRobot.values().stream()
+                .filter(r -> !r.segmentIds().isEmpty() || !r.waypointIds().isEmpty())
+                .count();
+    }
+
+    @Override
+    public synchronized Set<String> heldWaypointsOf(String robotCode) {
+        OccupiedResources resources = occupationByRobot.get(robotCode);
+        return resources == null ? Set.of() : Set.copyOf(resources.waypointIds());
+    }
+
+    @Override
+    public synchronized String waypointOwnerOf(String waypointId) {
+        return waypointOwner.get(waypointId);
+    }
+
+    @Override
+    public synchronized String segmentOwnerOf(String segmentId) {
+        return segmentOwner.get(segmentId);
     }
 
     @Override

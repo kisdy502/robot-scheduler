@@ -103,6 +103,10 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
         change(robot, () -> { delegate.releaseAll(robot); return null; });
     }
     @Override
+    public synchronized void releaseResources(String robot, List<String> segmentIds, Set<String> waypointIds) {
+        change(robot, () -> { delegate.releaseResources(robot, segmentIds, waypointIds); return null; });
+    }
+    @Override
     public synchronized void releaseAllAndDwell(String robot, String point) {
         change(robot, () -> { delegate.releaseAllAndDwell(robot, point); return null; });
     }
@@ -180,4 +184,14 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
     public synchronized String dwellOwner(String point) { return delegate.dwellOwner(point); }
     @Override
     public synchronized String dwellSegmentOwner(String segment) { return delegate.dwellSegmentOwner(segment); }
+    @Override
+    public synchronized Set<String> heldSegmentsOf(String robot) { return delegate.heldSegmentsOf(robot); }
+    @Override
+    public synchronized Set<String> heldWaypointsOf(String robot) { return delegate.heldWaypointsOf(robot); }
+    @Override
+    public synchronized int activeLeaseHolderCount() { return delegate.activeLeaseHolderCount(); }
+    @Override
+    public synchronized String waypointOwnerOf(String waypointId) { return delegate.waypointOwnerOf(waypointId); }
+    @Override
+    public synchronized String segmentOwnerOf(String segmentId) { return delegate.segmentOwnerOf(segmentId); }
 }

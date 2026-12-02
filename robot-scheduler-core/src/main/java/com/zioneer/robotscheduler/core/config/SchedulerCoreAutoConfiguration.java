@@ -8,6 +8,7 @@ import com.zioneer.robotscheduler.core.traffic.PersistentTrafficRegistry;
 import com.zioneer.robotscheduler.core.repository.RobotRuntimeRepository;
 import com.zioneer.robotscheduler.core.map.MapManager;
 import com.zioneer.robotscheduler.core.traffic.TrafficRegistry;
+import com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -19,7 +20,7 @@ import org.springframework.context.annotation.Bean;
  */
 @AutoConfiguration
 @EnableConfigurationProperties({FleetPollingProperties.class, TaskAssignProperties.class,
-        LowBatteryChargeSupervisor.ChargeProperties.class})
+        LowBatteryChargeSupervisor.ChargeProperties.class, TrafficWindowProperties.class})
 public class SchedulerCoreAutoConfiguration {
 
     @Bean

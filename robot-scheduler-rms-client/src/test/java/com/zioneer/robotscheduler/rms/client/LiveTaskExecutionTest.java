@@ -95,7 +95,8 @@ class LiveTaskExecutionTest {
                 new com.zioneer.robotscheduler.core.traffic.WaitIntentRegistry(),
                 new com.zioneer.robotscheduler.core.traffic.ActiveRouteRegistry(mapManager),
                 org.mockito.Mockito.mock(com.zioneer.robotscheduler.core.fleet.RobotEventMonitor.class), ownershipRegistry,
-                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()));
+                new RobotAvailabilityService(ownershipRegistry, new InMemoryTrafficRegistry()),
+                new com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties());
         fleetManager = new FleetManager(stateSource, mirror,
                 new com.zioneer.robotscheduler.core.task.TaskStateMirror(), mapManager,
                 new InMemoryTrafficRegistry(),

@@ -65,7 +65,7 @@ class ThirtyRobotWorkflowTest {
         var engine = new TaskExecutionEngine(commands, traffic, maps, fleet, new SchedulerEventBus(publisher),
                 new CostBasedTaskAssigner(fleet, maps, properties, availability), properties,
                 new WaitIntentRegistry(), new ActiveRouteRegistry(maps), mock(RobotEventMonitor.class),
-                owners, availability);
+                owners, availability, new com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties());
         when(gateway.navigate(any())).thenAnswer(call -> {
                     int active = inFlight.incrementAndGet();
                     maxInFlight.accumulateAndGet(active, Math::max);

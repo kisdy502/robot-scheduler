@@ -101,12 +101,68 @@ public class TaskExecutionEngine {
     private final com.zioneer.robotscheduler.core.traffic.WaitIntentRegistry waitIntents;
     private final com.zioneer.robotscheduler.core.traffic.ActiveRouteRegistry routeRegistry;
     private final com.zioneer.robotscheduler.core.fleet.RobotEventMonitor eventMonitor;
+    private final com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties windowProperties;
 
     /** 每机器人执行信号量（同机任务串行）。 */
     private final Map<String, Semaphore> robotSemaphores = new ConcurrentHashMap<>();
 
     /** kernelTaskId → 执行状态（取消判定用）。 */
     private final Map<String, KernelTaskState> taskStates = new ConcurrentHashMap<>();
+
+    /** 死锁退让标记（robotCode → 原因）：DeadlockMonitor 选 victim 后写入，等待循环消费后失败止损。 */
+    private final Map<String, String> deadlockVictims = new ConcurrentHashMap<>();
+
+    /** 死锁监控（可选注入：rolling/full-route 均可用；未注入时无解环，保持纯检测模式）。 */
+    private volatile com.zioneer.robotscheduler.core.traffic.DeadlockMonitor deadlockMonitor;
+
+    public void setDeadlockMonitor(com.zioneer.robotscheduler.core.traffic.DeadlockMonitor monitor) {
+        this.deadlockMonitor = monitor;
+        if (monitor != null) {
+            monitor.setVictimSink((robot, reason) -> {
+                KernelTaskState state = latestRunningStateOf(robot);
+                if (state == null) {
+                    return false;
+                }
+                deadlockVictims.put(robot, reason);
+                return true;
+            });
+            monitor.setRemainingDistance(this::remainingRouteMeters);
+        }
+    }
+
+    /** 机器人当前执行中任务状态（victim 标记落点；无执行中任务返回 null——环已自然解开）。 */
+    private KernelTaskState latestRunningStateOf(String robotCode) {
+        return taskStates.values().stream()
+                .filter(s -> robotCode.equals(s.robotCode()) && s.phase() == ExecutionPhase.RUNNING)
+                .findFirst().orElse(null);
+    }
+
+    /** 剩余路线长度估算（victim 选择依据；非执行中或无路线返回 null）。 */
+    private Double remainingRouteMeters(String robotCode) {
+        KernelTaskState state = latestRunningStateOf(robotCode);
+        if (state == null) {
+            return null;
+        }
+        List<String> route = state.routeWaypointIds();
+        if (route == null || route.size() < 2) {
+            return null;
+        }
+        var graph = state.mapBinding.snapshot().map(MapSnapshot::graph).orElse(null);
+        if (graph == null || !graph.isLoaded()) {
+            return null;
+        }
+        String floorId = state.mapBinding.snapshot().map(MapSnapshot::defaultFloorId).orElse(null);
+        double total = 0;
+        for (int i = 0; i < route.size() - 1; i++) {
+            var from = graph.waypoint(floorId, route.get(i)).orElse(null);
+            var to = graph.waypoint(floorId, route.get(i + 1)).orElse(null);
+            if (from == null || to == null) {
+                return null;
+            }
+            total += Math.hypot(to.getX() - from.getX(), to.getY() - from.getY());
+        }
+        return total;
+    }
 
     /** 等待自动分配的任务（无 robot_code 的 dispatch 请求）。 */
     private final Map<String, PendingAssignment> pendingAssignments = new ConcurrentHashMap<>();
@@ -123,7 +179,8 @@ public class TaskExecutionEngine {
                                com.zioneer.robotscheduler.core.traffic.ActiveRouteRegistry routeRegistry,
                                com.zioneer.robotscheduler.core.fleet.RobotEventMonitor eventMonitor,
                                TaskAssignmentRegistry assignmentRegistry,
-                               RobotAvailabilityService availability) {
+                               RobotAvailabilityService availability,
+                               com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties windowProperties) {
         this.assignmentRegistry = assignmentRegistry;
         this.availability = availability;
         this.commandExecutor = commandExecutor;
@@ -136,6 +193,11 @@ public class TaskExecutionEngine {
         this.waitIntents = waitIntents;
         this.routeRegistry = routeRegistry;
         this.eventMonitor = eventMonitor;
+        this.windowProperties = windowProperties;
+        // 对向威胁资格：只有正在移动的机器人的 claim 才构成对向（等待车没在动，不算威胁）
+        routeRegistry.setRobotMovingPredicate(robot -> fleetStateMirror.list().stream()
+                .filter(r -> robot != null && robot.equals(r.getRobotCode()))
+                .findFirst().map(r -> "running".equals(r.getMode())).orElse(false));
     }
 
     /**
@@ -688,7 +750,8 @@ public class TaskExecutionEngine {
         List<com.zioneer.robotscheduler.core.routing.NavigationRoute.Segment> segments =
                 lease.segments();
         String currentWaypoint = routeWaypoints.get(0);
-        for (int i = 1; i < routeWaypoints.size(); i++) {
+        int i = 1;
+        while (i < routeWaypoints.size()) {
             if (state.isCanceled()) return false;
             String next = routeWaypoints.get(i);
             WaypointMetadata waypoint = boundGraph(state)
@@ -712,6 +775,29 @@ public class TaskExecutionEngine {
             if (i - 1 >= segments.size()) {
                 timeoutSeconds = Math.max(timeoutSeconds, Math.hypot(latestRobotX(robotCode) - waypoint.getX(),
                         latestRobotY(robotCode) - waypoint.getY()) / speedLimit + navigationTimeoutBaseSeconds);
+            }
+            // B 线滚动窗口：本段必须已持有才可放行；未持有 → 段边界扩租（等待+超时改道）；
+            // 已持有 → best-effort 前瞻扩展保持 K 段窗口
+            if (isRollingWindow()) {
+                String pendingSegmentId = i - 1 < segments.size() ? segments.get(i - 1).id() : null;
+                if (pendingSegmentId != null
+                        && !trafficRegistry.heldSegmentsOf(robotCode).contains(pendingSegmentId)) {
+                    WindowGate gate = awaitWindowExtension(kernelTaskId, state, robotCode, goal,
+                            currentWaypoint, next, pendingSegmentId, target);
+                    if (gate.status() == GateStatus.FAIL) {
+                        return false;
+                    }
+                    if (gate.status() == GateStatus.REROUTE) {
+                        // 剩余路线替换为改道后缀（起点=当前位置），索引回卷从新路线第一段继续
+                        routeWaypoints = gate.routeWaypoints();
+                        segments = gate.segments();
+                        currentWaypoint = routeWaypoints.get(0);
+                        i = 1;
+                        continue;
+                    }
+                } else {
+                    extendLookahead(robotCode, routeWaypoints, segments, i);
+                }
             }
             // 段前复检（动态冲突防护）：全路线租约申请时世界是旧的——申请后外部移动的车、
             // 失联僵尸车、新驻留的车可能落在"下一段终点/路段"上。发车前复核，被占则原地等待让行，
@@ -802,8 +888,179 @@ public class TaskExecutionEngine {
                     String.format("导航进度 %d/%d：已到达 %s", i, routeWaypoints.size() - 1, next),
                     withAssignmentTrace(state, Map.of()));
             currentWaypoint = next;
+            i++;
         }
         return true;
+    }
+
+    /**
+     * 滚动窗口段边界扩租：下一段未持有时原地等待（2s 重试周期，8s 过程事件），
+     * 等待期内对向冲突与资源占用都会被持续复检；超时则从当前位置绕行重规划，
+     * 绕无可绕才失败止损——与整路线锁"等待即终点"不同，窗口模型下等待是过程态。
+     */
+    private WindowGate awaitWindowExtension(String kernelTaskId, KernelTaskState state, String robotCode,
+                                            TaskGoal goal, String from, String to, String segmentId,
+                                            WaypointMetadata target) {
+        long limitSeconds = windowProperties.getExtendWaitSeconds();
+        long deadline = System.currentTimeMillis() + limitSeconds * 1000;
+        long startedAt = System.currentTimeMillis();
+        long lastEventAt = 0;
+        try {
+            while (System.currentTimeMillis() < deadline) {
+                if (state.isCanceled()) {
+                    return WindowGate.FAIL;
+                }
+                if (consumeDeadlockVictim(kernelTaskId, state, robotCode)) {
+                    return WindowGate.FAIL;
+                }
+                if (trafficRegistry.isAwaitingStop(robotCode)) {
+                    publishTerminal(kernelTaskId, state, "failed", "机器人停止确认中，交通占用保留");
+                    return WindowGate.FAIL;
+                }
+                // 最后一段的目标点被驻留（对方停在那里）：目标不可改，等待/改道都无收益
+                if (to.equals(target.getId())) {
+                    String dwellOwner = trafficRegistry.dwellOwner(to);
+                    if (dwellOwner != null && !dwellOwner.equals(robotCode)) {
+                        publishTerminal(kernelTaskId, state, "failed",
+                                "目标点 " + to + " 被机器人 " + dwellOwner
+                                        + " 驻留占用（对方静止不动），请重选目标或等待其离开");
+                        return WindowGate.FAIL;
+                    }
+                }
+                waitIntents.record(robotCode, kernelTaskId, List.of(segmentId), Set.of(to));
+                String opposing = routeRegistry.findOpposingRobot(robotCode, List.of(from, to));
+                if (opposing == null && trafficRegistry.tryAcquire(robotCode, List.of(segmentId), Set.of(to),
+                        Duration.ofMinutes(30))) {
+                    waitIntents.clear(robotCode, kernelTaskId);
+                    return WindowGate.CLEAR;
+                }
+                long now = System.currentTimeMillis();
+                if (now - lastEventAt >= TRAFFIC_WAIT_EVENT_INTERVAL_MILLIS) {
+                    lastEventAt = now;
+                    String reason = opposing != null ? "对向机器人 " + opposing + " 行驶中（双向车道串行）"
+                            : java.util.Objects.requireNonNullElse(describeWaitingOwners(robotCode),
+                            "下一段被其他机器人占用");
+                    publishRaw(kernelTaskId, null, robotCode, goal, "underway", null,
+                            String.format("窗口扩租等待: %s->%s（%s，已等 %ds / 上限 %ds）",
+                                    from, to, reason, (now - startedAt) / 1000, limitSeconds),
+                            withAssignmentTrace(state, Map.of()));
+                }
+                try {
+                    TimeUnit.SECONDS.sleep(TRAFFIC_RETRY_INTERVAL_SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return WindowGate.FAIL;
+                }
+            }
+            NavigationRoute reroute = planFromCurrent(state, robotCode, target);
+            if (reroute == null) {
+                String blocker = describeWaitingOwners(robotCode);
+                publishTerminal(kernelTaskId, state, "failed",
+                        String.format("窗口扩租超时: %s->%s 等待 %ds，且当前占用下无绕行路线%s", from, to,
+                                limitSeconds, blocker == null ? "" : "（" + blocker + "）"));
+                return WindowGate.FAIL;
+            }
+            return applyWindowReroute(kernelTaskId, state, robotCode, goal, target, reroute);
+        } finally {
+            waitIntents.clear(robotCode, kernelTaskId);
+        }
+    }
+
+    /** 改道落地：释放废弃持有 → 新窗口申请 → claim 重注册；新窗口被抢（罕见）失败止损。 */
+    private WindowGate applyWindowReroute(String kernelTaskId, KernelTaskState state, String robotCode,
+                                          TaskGoal goal, WaypointMetadata target, NavigationRoute reroute) {
+        Set<String> newSegments = reroute.segments().stream()
+                .map(NavigationRouteSegmentIdMapper::id)
+                .collect(java.util.stream.Collectors.toSet());
+        Set<String> newWaypoints = new java.util.HashSet<>(reroute.waypointIds());
+        newWaypoints.add(target.getId());
+        List<String> abandonSegments = trafficRegistry.heldSegmentsOf(robotCode).stream()
+                .filter(seg -> !newSegments.contains(seg)).toList();
+        Set<String> abandonWaypoints = trafficRegistry.heldWaypointsOf(robotCode).stream()
+                .filter(wp -> !newWaypoints.contains(wp))
+                .collect(java.util.stream.Collectors.toSet());
+        if (!abandonSegments.isEmpty() || !abandonWaypoints.isEmpty()) {
+            trafficRegistry.releaseResources(robotCode, abandonSegments, abandonWaypoints);
+        }
+        List<String> segmentIds = reroute.segments().stream()
+                .map(NavigationRouteSegmentIdMapper::id).toList();
+        int window = Math.min(windowProperties.getWindowSegments(), segmentIds.size());
+        List<String> windowWaypoints = reroute.waypointIds()
+                .subList(0, Math.min(window + 1, reroute.waypointIds().size()));
+        Set<String> windowHolds = new java.util.HashSet<>(windowWaypoints);
+        windowHolds.add(target.getId());
+        String opposing = routeRegistry.findOpposingRobot(robotCode, windowWaypoints);
+        if (opposing != null || !trafficRegistry.tryAcquire(robotCode, segmentIds.subList(0, window),
+                windowHolds, Duration.ofMinutes(30))) {
+            String blocker = opposing != null ? "对向机器人 " + opposing
+                    : java.util.Objects.requireNonNullElse(describeWaitingOwners(robotCode), "未知占用者");
+            publishTerminal(kernelTaskId, state, "failed",
+                    "扩租超时改道后新窗口仍被占（" + blocker + "），请稍后重试");
+            return WindowGate.FAIL;
+        }
+        routeRegistry.register(robotCode, kernelTaskId, resolveFloorId(state, state.goal()),
+                reroute.waypointIds());
+        publishRaw(kernelTaskId, null, robotCode, goal, "underway", null,
+                String.format("扩租超时改道: 剩余路线重规划（新途经 %d 点）", reroute.waypointIds().size()),
+                withAssignmentTrace(state, Map.of()));
+        return new WindowGate(GateStatus.REROUTE, reroute.waypointIds(), reroute.segments());
+    }
+
+    /** 从机器人当前位置到目标的绕行规划（避开当前占用，排除自身）。无路/离图返回 null。 */
+    private NavigationRoute planFromCurrent(KernelTaskState state, String robotCode, WaypointMetadata target) {
+        var graph = boundGraph(state).orElse(null);
+        if (graph == null || !graph.isLoaded()) {
+            return null;
+        }
+        var attachment = graph.attach(resolveFloorId(state, state.goal()), latestRobotX(robotCode),
+                latestRobotY(robotCode),
+                com.zioneer.robotscheduler.common.scheduler.SchedulerConstants.MAX_MERGE_WAYPOINT_DISTANCE,
+                com.zioneer.robotscheduler.common.scheduler.SchedulerConstants.MAX_MERGE_LANE_DISTANCE);
+        List<NavigationGraph.StartOption> starts = graph.startOptionsFrom(resolveFloorId(state, state.goal()),
+                attachment, latestRobotX(robotCode), latestRobotY(robotCode),
+                assignProperties.getNavigationMaxSpeedMps());
+        if (starts.isEmpty()) {
+            return null;
+        }
+        var routeResult = graph.planFromStarts(resolveFloorId(state, state.goal()), starts, target.getId(),
+                assignProperties.getNavigationMaxSpeedMps(),
+                trafficRegistry.occupiedSegmentsExcluding(robotCode),
+                trafficRegistry.occupiedWaypointsExcluding(robotCode));
+        return routeResult.isEmpty() ? null : routeResult.get().route();
+    }
+
+    /** best-effort 前瞻扩展：保持"当前段 + 后方 K-1 段"窗口；对向/占用即停（下个边界再试）。 */
+    private void extendLookahead(String robotCode, List<String> routeWaypoints,
+                                 List<com.zioneer.robotscheduler.core.routing.NavigationRoute.Segment> segments,
+                                 int currentWaypointIndex) {
+        int currentSegIndex = currentWaypointIndex - 1;
+        Set<String> held = trafficRegistry.heldSegmentsOf(robotCode);
+        for (int ahead = currentSegIndex; ahead < segments.size()
+                && ahead < currentSegIndex + windowProperties.getWindowSegments(); ahead++) {
+            String segmentId = segments.get(ahead).id();
+            if (held.contains(segmentId)) {
+                continue;
+            }
+            String to = routeWaypoints.get(ahead + 1);
+            if (routeRegistry.findOpposingRobot(robotCode,
+                    List.of(routeWaypoints.get(ahead), to)) != null) {
+                return;
+            }
+            if (!trafficRegistry.tryAcquire(robotCode, List.of(segmentId), Set.of(to),
+                    Duration.ofMinutes(30))) {
+                return;
+            }
+            held = trafficRegistry.heldSegmentsOf(robotCode);
+        }
+    }
+
+    /** 段边界门控结果：CLEAR=本段已持有；REROUTE=改道（携带新剩余路线）；FAIL=终态已发布或取消。 */
+    private enum GateStatus { CLEAR, REROUTE, FAIL }
+
+    private record WindowGate(GateStatus status, List<String> routeWaypoints,
+                              List<com.zioneer.robotscheduler.core.routing.NavigationRoute.Segment> segments) {
+        static final WindowGate CLEAR = new WindowGate(GateStatus.CLEAR, null, null);
+        static final WindowGate FAIL = new WindowGate(GateStatus.FAIL, null, null);
     }
 
     /** 零边路线也要遵守实际位置到目标之间的楼层限速及区域约束，不能直接使用全局最高速度。 */
@@ -1159,18 +1416,33 @@ public class TaskExecutionEngine {
                 if (state.isCanceled()) {
                     return null;
                 }
+                if (consumeDeadlockVictim(kernelTaskId, state, robotCode)) {
+                    return null;
+                }
                 NavigationLease lease = tryAcquireOnce(kernelTaskId, state, robotCode, target);
                 if (lease != null) {
                     return lease;
                 }
                 if (state.staticRouteUnreachable) return null;
+                if (state.targetDwellBlocker != null) {
+                    // 目标被驻留（对方停在那里）：目标不可改，等待/改道都无收益，立即失败止损
+                    publishTerminal(kernelTaskId, state, "failed",
+                            "目标点 " + target.getId() + " 被机器人 " + state.targetDwellBlocker
+                                    + " 驻留占用（对方静止不动），请重选目标或等待其离开");
+                    return null;
+                }
                 long now = System.currentTimeMillis();
                 if (now - lastEventAt >= TRAFFIC_WAIT_EVENT_INTERVAL_MILLIS) {
                     lastEventAt = now;
+                    int capacity = windowProperties.getMaxConcurrentWindows();
+                    boolean saturated = capacity > 0 && trafficRegistry.activeLeaseHolderCount() >= capacity;
+                    String reason = saturated
+                            ? String.format("路网饱和等待中（在场 %d/%d 台），排队不放行",
+                                    trafficRegistry.activeLeaseHolderCount(), capacity)
+                            : describeTrafficBlock(state, robotCode, target);
                     publishRaw(kernelTaskId, null, robotCode, state.goal(), "underway", null,
                             String.format("交通等待中: %s（已等待 %ds / 上限 %ds）",
-                                    describeTrafficBlock(state, robotCode, target),
-                                    (now - startedAt) / 1000, TRAFFIC_WAIT_LIMIT_SECONDS),
+                                    reason, (now - startedAt) / 1000, TRAFFIC_WAIT_LIMIT_SECONDS),
                             withAssignmentTrace(state, Map.of()));
                 }
                 try {
@@ -1196,12 +1468,16 @@ public class TaskExecutionEngine {
      */
     private boolean awaitSegmentEntryClear(String kernelTaskId, KernelTaskState state, String robotCode,
                                            String fromWaypoint, String nextWaypoint, String segmentId) {
+        long limitSeconds = isRollingWindow() ? windowProperties.getExtendWaitSeconds() : TRAFFIC_WAIT_LIMIT_SECONDS;
         try {
-            long deadline = System.currentTimeMillis() + TRAFFIC_WAIT_LIMIT_SECONDS * 1000;
+            long deadline = System.currentTimeMillis() + limitSeconds * 1000;
             long startedAt = System.currentTimeMillis();
             long lastEventAt = 0;
             while (System.currentTimeMillis() < deadline) {
                 if (state.isCanceled()) return false;
+                if (consumeDeadlockVictim(kernelTaskId, state, robotCode)) {
+                    return false;
+                }
                 if (trafficRegistry.isAwaitingStop(robotCode)) {
                     publishTerminal(kernelTaskId, state, "failed", "机器人停止确认中，交通占用保留");
                     return false;
@@ -1221,7 +1497,7 @@ public class TaskExecutionEngine {
                     publishRaw(kernelTaskId, null, robotCode, state.goal(), "underway", null,
                             String.format("段前让行等待: %s->%s 前方被占（%s，已等 %ds / 上限 %ds）",
                                     fromWaypoint, nextWaypoint, blocker,
-                                    (now - startedAt) / 1000, TRAFFIC_WAIT_LIMIT_SECONDS),
+                                    (now - startedAt) / 1000, limitSeconds),
                             withAssignmentTrace(state, Map.of()));
                 }
                 try {
@@ -1235,7 +1511,7 @@ public class TaskExecutionEngine {
             publishTerminal(kernelTaskId, state, "failed",
                     String.format("段前复检超时: %s->%s 前方持续被占（%s，等待 %ds 超限）",
                             fromWaypoint, nextWaypoint, blocker == null ? "未知" : blocker,
-                            TRAFFIC_WAIT_LIMIT_SECONDS));
+                            limitSeconds));
             return false;
         } finally {
             waitIntents.clear(robotCode, kernelTaskId);
@@ -1310,6 +1586,9 @@ public class TaskExecutionEngine {
             List<String> segmentIds = route.segments().stream()
                     .map(NavigationRouteSegmentIdMapper::id)
                     .toList();
+            if (isRollingWindow()) {
+                return tryAcquireRollingWindow(kernelTaskId, state, robotCode, target, graph, route, segmentIds);
+            }
             // 途经点全量持有（不只目标点）：路线租约必须覆盖全部途经点——
             // 否则其他机器人可以把"我的途经点"当目标申请成功，两车对同一交点汇合相撞；
             // 身后点随行进 releaseBehind 渐进释放，不会过度锁路
@@ -1323,6 +1602,80 @@ public class TaskExecutionEngine {
             waitIntents.record(robotCode, kernelTaskId, segmentIds, Set.copyOf(route.waypointIds()));
             return null;
         }
+        return null;
+    }
+
+    /**
+     * 死锁 victim 标记消费：DeadlockMonitor 检测到循环等待并选定本机为退让方时，
+     * 等待循环在重试周期消费标记 → 冻结占用 + 停止机器人 + 任务以死锁原因失败。
+     * retainAndStop 是必须的：退让方机器人可能正停在窗口内（占用必须保留成物理障碍），
+     * 等对方通过后停止确认自动收口转驻留；任务失败让上层重派新目标绕开死锁位置。
+     *
+     * @return true = 已发布失败终态（调用方立即退出等待）
+     */
+    private boolean consumeDeadlockVictim(String kernelTaskId, KernelTaskState state, String robotCode) {
+        String reason = deadlockVictims.remove(robotCode);
+        if (reason == null) {
+            return false;
+        }
+        retainAndStop(robotCode, "死锁退让：" + reason);
+        publishTerminal(kernelTaskId, state, "failed", reason);
+        return true;
+    }
+
+    private boolean isRollingWindow() {
+        return windowProperties.getAllocationMode()
+                == com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties.AllocationMode.ROLLING_WINDOW;
+    }
+
+    /**
+     * 滚动窗口首次分配（B 线模型）：registry 只登记前 K 段窗口 + 目标点（提前锁定防白走），
+     * 完整规划路线仍存入 lease（ETA/审计/可视化用），后续段随行进在段边界扩租。
+     *
+     * <p>目标点驻留预判：目标被其他机器人驻留（对方停在那里，目标不可改的前提下等待无期限）
+     * → 置 dwellBlocker 由外层立即失败止损，不空耗等待；被任务租约持有（对方终态后必然让出）
+     * → 维持等待重试语义。</p>
+     *
+     * <p>对向冲突预防：双向车道两车各持窗口从两端进入、中间相遇 = 无法倒车的对向死锁，
+     * 必须在入场前按其他机器人的活动路线（claim）检测反向重叠——先派发者（claim 更早）先行，
+     * 后到者不入场，由外层 acquireTraffic 循环重规划绕行或等待其通过。</p>
+     */
+    private NavigationLease tryAcquireRollingWindow(String kernelTaskId, KernelTaskState state, String robotCode,
+                                                     WaypointMetadata target, NavigationGraph graph,
+                                                     NavigationRoute route, List<String> segmentIds) {
+        // 路网水位门（dispatcher 队列管理）：在场窗口数达上限时排队不入场。
+        // 充电任务豁免（低电车不排队防电量耗尽）；本机已有租约视为续行不算新入场
+        int capacity = windowProperties.getMaxConcurrentWindows();
+        if (capacity > 0
+                && !TaskCategories.CHARGE.equals(state.goal().category())
+                && trafficRegistry.heldSegmentsOf(robotCode).isEmpty()
+                && trafficRegistry.heldWaypointsOf(robotCode).isEmpty()
+                && trafficRegistry.activeLeaseHolderCount() >= capacity) {
+            // 不登记 waitIntents（没在等具体资源，在等路网容量）——等待事件由 acquireTraffic 周期输出
+            return null;
+        }
+        String dwellOwner = trafficRegistry.dwellOwner(target.getId());
+        state.targetDwellBlocker = (dwellOwner != null && !dwellOwner.equals(robotCode)) ? dwellOwner : null;
+        if (state.targetDwellBlocker != null) {
+            waitIntents.clear(robotCode, kernelTaskId);
+            return null;
+        }
+        int window = Math.min(windowProperties.getWindowSegments(), segmentIds.size());
+        List<String> windowSegments = segmentIds.subList(0, window);
+        List<String> windowWaypoints = route.waypointIds()
+                .subList(0, Math.min(window + 1, route.waypointIds().size()));
+        Set<String> windowHolds = new java.util.HashSet<>(windowWaypoints);
+        windowHolds.add(target.getId());
+        // claim 提前注册：等待中的路线意图对其他机器人的对向检测可见（acquire 成功后 :537 幂等覆盖）
+        routeRegistry.register(robotCode, kernelTaskId, resolveFloorId(state, state.goal()),
+                route.waypointIds(), graph);
+        String opposing = routeRegistry.findOpposingRobot(robotCode, windowWaypoints);
+        if (opposing == null && trafficRegistry.tryAcquire(robotCode, windowSegments, windowHolds,
+                Duration.ofMinutes(30))) {
+            waitIntents.clear(robotCode, kernelTaskId);
+            return NavigationLease.ofRoute(route.waypointIds(), route.segments());
+        }
+        waitIntents.record(robotCode, kernelTaskId, windowSegments, windowHolds);
         return null;
     }
 
@@ -1502,6 +1855,16 @@ public class TaskExecutionEngine {
     private void publishTerminal(String kernelTaskId, KernelTaskState state, String status, String message,
                                    Map<String, Object> extraDetail) {
         retireTask(kernelTaskId);
+        // 终态已定即收口任务登记：执行线程可能仍阻塞在命令 await（回执超时余量可达数十秒），
+        // 而上层压测在失败终态出现后立即释放并重新 assign——若等 execute finally 再收口，
+        // 新 assign 会撞"robot has unfinished scheduler tasks" 409（rolling 压测实测 19 次/100 轮）。
+        // execute finally 的 finishTask 幂等（task 已移除则 no-op），双收口无害。
+        try {
+            assignmentRegistry.finishTask(kernelTaskId);
+        } catch (RuntimeException failure) {
+            // 登记收口写盘失败时保持既有行为：retainAndStop 由 execute finally 兜底
+            log.warn("终态即时收口登记失败，交由执行收尾兜底: task_id={}", kernelTaskId, failure);
+        }
         routeRegistry.clear(state.robotCode());
         publishRaw(kernelTaskId, null, state.robotCode(), state.goal(), status, null, message,
                 terminalDetail(state, extraDetail));
@@ -1621,6 +1984,8 @@ public class TaskExecutionEngine {
         private volatile boolean navigationInFlight;
         /** 静态图无路时直接报告配置/拓扑问题，不伪装成占用超时。 */
         private volatile boolean staticRouteUnreachable;
+        /** 目标点被其他机器人驻留占用（目标不可改，等待无收益）：快速失败点名驻留者。 */
+        private volatile String targetDwellBlocker;
         /** 自动分配评分明细（wire JSON 列表，underway 事件携带；指定机器人时为 null）。 */
         private volatile List<Map<String, Object>> assignmentTrace;
         /** 规划路线途经点（租约获取时登记；终态事件审计携带）。 */

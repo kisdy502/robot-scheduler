@@ -49,6 +49,13 @@ public interface TrafficRegistry {
     void releaseAll(String robotCode);
 
     /**
+     * 释放机器人不再需要的指定段/点（滚动窗口改道时收缩废弃路线尾巴用）。
+     * 与 {@link #releaseSegments} 不同：点也可精确释放——废弃路线上仍持有的
+     * 途经点若不释放，会锁住其他机器人的合法目标直到本任务终态。
+     */
+    void releaseResources(String robotCode, List<String> segmentIds, Set<String> waypointIds);
+
+    /**
      * 任务终态原子切换：同一把锁内"释放全部路线租约 + 登记终点驻留"。
      *
      * <p>解决幽灵窗口：先 releaseAll 再等状态帧登记驻留之间存在 0~2s 空档，
@@ -123,6 +130,26 @@ public interface TrafficRegistry {
     /** 驻留正本查询，持久化实现也必须向等待诊断和路径执行提供相同语义。 */
     default String dwellOwner(String waypointId) { return null; }
     default String dwellSegmentOwner(String segmentId) { return null; }
+
+    /**
+     * 任务租约持有查询（不含驻留）：滚动窗口推进的簿记输入。
+     * 必须返回纯租约——含驻留会把机器人自家门口的驻留段误判为已持有，窗口扩租被跳过。
+     */
+    Set<String> heldSegmentsOf(String robotCode);
+
+    /** 同 {@link #heldSegmentsOf}，点位维度（改道释放废弃途经点用）。 */
+    Set<String> heldWaypointsOf(String robotCode);
+
+    /** 资源→任务占用者反查（对向冲突文案与等待诊断用；无则 null）。 */
+    default String waypointOwnerOf(String waypointId) { return null; }
+    default String segmentOwnerOf(String segmentId) { return null; }
+
+    /** 当前持有任务租约（段或点非空）的机器人数量：路网水位门的判据。 */
+    default int activeLeaseHolderCount() {
+        return (int) occupationSnapshot().values().stream()
+                .filter(r -> !r.segmentIds().isEmpty() || !r.waypointIds().isEmpty())
+                .count();
+    }
 
     /** 资源占用明细。 */
     record OccupiedResources(Set<String> segmentIds, Set<String> waypointIds, long acquiredAtMillis) {

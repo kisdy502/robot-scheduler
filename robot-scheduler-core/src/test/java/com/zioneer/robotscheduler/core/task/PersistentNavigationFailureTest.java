@@ -63,7 +63,7 @@ class PersistentNavigationFailureTest {
         var engine = new TaskExecutionEngine(commands, traffic, maps, fleet, new SchedulerEventBus(publisher),
                 new CostBasedTaskAssigner(fleet, maps, properties, availability), properties,
                 new WaitIntentRegistry(), new ActiveRouteRegistry(maps), mock(RobotEventMonitor.class),
-                owners, availability);
+                owners, availability, new com.zioneer.robotscheduler.core.traffic.TrafficWindowProperties());
         var record = new TaskRecord();
         record.setCategory("go_to_place");
         record.setSchedulerRequestId("failed-progress");
