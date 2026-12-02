@@ -191,6 +191,11 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
     @Override
     public synchronized int activeLeaseHolderCount() { return delegate.activeLeaseHolderCount(); }
     @Override
+    public synchronized int tryAcquireWithCapacity(String robot, List<String> segmentIds, Set<String> waypointIds,
+                                                   Duration lease, int capacity) {
+        return change(robot, () -> delegate.tryAcquireWithCapacity(robot, segmentIds, waypointIds, lease, capacity));
+    }
+    @Override
     public synchronized String waypointOwnerOf(String waypointId) { return delegate.waypointOwnerOf(waypointId); }
     @Override
     public synchronized String segmentOwnerOf(String segmentId) { return delegate.segmentOwnerOf(segmentId); }

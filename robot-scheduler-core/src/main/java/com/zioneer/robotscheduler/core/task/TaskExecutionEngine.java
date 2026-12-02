@@ -1643,17 +1643,11 @@ public class TaskExecutionEngine {
     private NavigationLease tryAcquireRollingWindow(String kernelTaskId, KernelTaskState state, String robotCode,
                                                      WaypointMetadata target, NavigationGraph graph,
                                                      NavigationRoute route, List<String> segmentIds) {
-        // 路网水位门（dispatcher 队列管理）：在场窗口数达上限时排队不入场。
-        // 充电任务豁免（低电车不排队防电量耗尽）；本机已有租约视为续行不算新入场
-        int capacity = windowProperties.getMaxConcurrentWindows();
-        if (capacity > 0
-                && !TaskCategories.CHARGE.equals(state.goal().category())
-                && trafficRegistry.heldSegmentsOf(robotCode).isEmpty()
-                && trafficRegistry.heldWaypointsOf(robotCode).isEmpty()
-                && trafficRegistry.activeLeaseHolderCount() >= capacity) {
-            // 不登记 waitIntents（没在等具体资源，在等路网容量）——等待事件由 acquireTraffic 周期输出
-            return null;
-        }
+        // 路网水位门（dispatcher 队列管理）：容量判定与租约登记同一临界区
+        // （实测一秒 6 台凭同一旧计数同时入场击穿 12 上限——分离的 check-then-act 竞态）。
+        // 充电任务豁免（低电车不排队防电量耗尽）传 0 容量。
+        int capacity = TaskCategories.CHARGE.equals(state.goal().category())
+                ? 0 : windowProperties.getMaxConcurrentWindows();
         String dwellOwner = trafficRegistry.dwellOwner(target.getId());
         state.targetDwellBlocker = (dwellOwner != null && !dwellOwner.equals(robotCode)) ? dwellOwner : null;
         if (state.targetDwellBlocker != null) {
@@ -1670,12 +1664,21 @@ public class TaskExecutionEngine {
         routeRegistry.register(robotCode, kernelTaskId, resolveFloorId(state, state.goal()),
                 route.waypointIds(), graph);
         String opposing = routeRegistry.findOpposingRobot(robotCode, windowWaypoints);
-        if (opposing == null && trafficRegistry.tryAcquire(robotCode, windowSegments, windowHolds,
-                Duration.ofMinutes(30))) {
+        if (opposing != null) {
+            waitIntents.record(robotCode, kernelTaskId, windowSegments, windowHolds);
+            return null;
+        }
+        int admission = trafficRegistry.tryAcquireWithCapacity(robotCode, windowSegments, windowHolds,
+                Duration.ofMinutes(30), capacity);
+        if (admission == TrafficRegistry.ACQUIRED) {
             waitIntents.clear(robotCode, kernelTaskId);
             return NavigationLease.ofRoute(route.waypointIds(), route.segments());
         }
-        waitIntents.record(robotCode, kernelTaskId, windowSegments, windowHolds);
+        if (admission == TrafficRegistry.CONFLICT) {
+            waitIntents.record(robotCode, kernelTaskId, windowSegments, windowHolds);
+        }
+        // GATED：在等路网容量而非具体资源——不登记 waitIntents（不构成等待环），
+        // 排队可见性由 acquireTraffic 的"路网饱和等待中"事件承担
         return null;
     }
 

@@ -373,6 +373,25 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
                 .count();
     }
 
+    /**
+     * 水位门原子入场：容量判定与租约登记同一临界区（check-and-acquire 一气呵成）。
+     * 分离的 admit+tryAcquire 两次加锁之间存在窗口——并发测试实证 15/12 击穿；
+     * 本方法在单锁内完成"计数判定→tryAcquire 登记"，后到者必然看到先到者的登记。
+     * capacity<=0 不限流；本机已有租约视为续行直接申请（不算新入场）。
+     */
+    @Override
+    public synchronized int tryAcquireWithCapacity(String robotCode, List<String> segmentIds,
+                                                   Set<String> waypointIds, Duration lease, int capacity) {
+        if (capacity > 0) {
+            OccupiedResources own = occupationByRobot.get(robotCode);
+            boolean renewing = own != null && (!own.segmentIds().isEmpty() || !own.waypointIds().isEmpty());
+            if (!renewing && activeLeaseHolderCount() >= capacity) {
+                return GATED;
+            }
+        }
+        return tryAcquire(robotCode, segmentIds, waypointIds, lease) ? ACQUIRED : CONFLICT;
+    }
+
     @Override
     public synchronized Set<String> heldWaypointsOf(String robotCode) {
         OccupiedResources resources = occupationByRobot.get(robotCode);

@@ -38,4 +38,34 @@ class WindowGateCapacityTest {
         // R-A 停止确认时租约被清（stopHolds 语义：释放全部+转驻留），只留 R-B
         assertThat(registry.activeLeaseHolderCount()).isEqualTo(1);
     }
+
+    /** 并发入场竞态修复：check-and-acquire 同一临界区，串行登记不击穿上限。 */
+    @Test
+    void atomicAdmission_preventsConcurrentBreachOfCapacity() throws Exception {
+        InMemoryTrafficRegistry registry = new InMemoryTrafficRegistry();
+        int capacity = 12;
+        java.util.concurrent.atomic.AtomicInteger admitted = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.List<Thread> threads = new java.util.ArrayList<>();
+        java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+        for (int i = 0; i < 20; i++) {
+            String robot = "R-" + i;
+            threads.add(Thread.ofVirtual().start(() -> {
+                try { start.await(); } catch (InterruptedException e) { return; }
+                if (registry.tryAcquireWithCapacity(robot, List.of("PATH#" + robot), java.util.Set.of(),
+                        java.time.Duration.ofMinutes(30), capacity) == TrafficRegistry.ACQUIRED) {
+                    admitted.incrementAndGet();
+                }
+            }));
+        }
+        start.countDown();
+        for (Thread t : threads) t.join(5000);
+        assertThat(admitted.get()).as("入场数不得超上限（旧实现实测击穿到 15）").isEqualTo(capacity);
+        assertThat(registry.activeLeaseHolderCount()).isEqualTo(capacity);
+        assertThat(registry.tryAcquireWithCapacity("R-late", List.of("PATH#late"), java.util.Set.of(),
+                java.time.Duration.ofMinutes(30), capacity)).isEqualTo(TrafficRegistry.GATED);
+        // 续行判定：取确定在场的一台（20 抢 12 随机，不能假设 R-0 入选）
+        String onSite = registry.occupationSnapshot().keySet().iterator().next();
+        assertThat(registry.tryAcquireWithCapacity(onSite, List.of("PATH#" + onSite + "-more"), java.util.Set.of(),
+                java.time.Duration.ofMinutes(30), capacity)).isEqualTo(TrafficRegistry.ACQUIRED);
+    }
 }

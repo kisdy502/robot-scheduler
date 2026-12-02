@@ -151,6 +151,21 @@ public interface TrafficRegistry {
                 .count();
     }
 
+    /**
+     * 水位门原子入场：容量判定与租约登记同一临界区（防并发击穿上限）。
+     * 引擎 rolling 窗口申请统一走此方法；充电豁免由调用方传 capacity=0 表达。
+     *
+     * @return {@link #GATED}=在场已满（未登记，调用方排队）、
+     *         {@link #ACQUIRED}=登记成功、
+     *         {@link #CONFLICT}=有容量但资源被占（登记失败）
+     */
+    int tryAcquireWithCapacity(String robotCode, java.util.List<String> segmentIds,
+                               Set<String> waypointIds, Duration lease, int capacity);
+
+    int GATED = 1;
+    int ACQUIRED = 0;
+    int CONFLICT = 2;
+
     /** 资源占用明细。 */
     record OccupiedResources(Set<String> segmentIds, Set<String> waypointIds, long acquiredAtMillis) {
     }
