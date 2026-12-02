@@ -12,8 +12,13 @@ spring:
     username: ${DB_USERNAME:postgres}
     password: ${DB_PASSWORD:postgres}
     hikari:
-      maximum-pool-size: 20
-      connection-timeout: 5000
+      # 30 车压测实测：瞬时 20+ 线程抢连接（任务事件+交通审计+使用权三类落库并发），
+      # 池渐进扩容跟不上 → 356 次 5s 超时 → 落库失败触发 retainAndStop 冻结占用 →
+      # 失败率雪崩（成绩 29.7% 被基础设施拖垮，非交管本身）。启动即备足连接。
+      maximum-pool-size: 30
+      minimum-idle: 30
+      connection-timeout: 10000
+      initialization-fail-timeout: 30000
   flyway:
     # 1.0 起迁移外置到 robot-scheduler-flyway 模块（对齐 robot-management-flyway 部署模式）：
     # 服务启动不再执行迁移；发版先跑 flyway 模块（老库带 baselineOnMigrate=true，新库不带），
@@ -82,7 +87,7 @@ robot:
       # 段边界扩租等待上限（秒）：超时后绕行重规划，绕无可绕才失败止损
       extend-wait-seconds: ${TRAFFIC_EXTEND_WAIT_SECONDS:90}
       # 路网水位门：同时持窗机器人上限（0=不限流；超限任务门口排队，充电任务豁免）
-      max-concurrent-windows: ${TRAFFIC_MAX_CONCURRENT_WINDOWS:0}
+      max-concurrent-windows: ${TRAFFIC_MAX_CONCURRENT_WINDOWS:12}
     charge:
       low-battery-threshold-percent: ${CHARGE_LOW_BATTERY:20.0}
       scan-interval-millis: 30000
