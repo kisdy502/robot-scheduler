@@ -110,6 +110,14 @@ robot:
       yaml-path: ${MAP_YAML_PATH:}
       attachment-dir: ${MAP_ATTACHMENT_DIR:./data/map-attachments}
       fallback-to-files: true
+      # ---- 附件对象存储（商用标配：minio/redis/pg 三件套；句柄存 pgm_path/yaml_path 字段）----
+      # minio：新附件写 MinIO（key={mapName}/{version}/{file}，附件归属可辨认）；local：写本地目录
+      # 读取始终双兼容：存量存档的本地路径句柄照常读（Composite 分发）
+      attachment-store: ${MAP_ATTACHMENT_STORE:minio}
+      minio-endpoint: ${MAP_MINIO_ENDPOINT:http://127.0.0.1:9001}
+      minio-access-key: ${MAP_MINIO_ACCESS_KEY:minioadmin}
+      minio-secret-key: ${MAP_MINIO_SECRET_KEY:minioadmin}
+      minio-bucket: ${MAP_MINIO_BUCKET:robot-scheduler-map-attachments}
 
 springdoc:
   swagger-ui:

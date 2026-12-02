@@ -5,6 +5,7 @@ import com.zioneer.robotscheduler.api.config.MapExceptionHandler;
 import com.zioneer.robotscheduler.api.config.MapStorageProperties;
 import com.zioneer.robotscheduler.api.controller.MapController;
 import com.zioneer.robotscheduler.common.core.error.ErrorCode;
+import com.zioneer.robotscheduler.core.map.LocalMapAttachmentStore;
 import com.zioneer.robotscheduler.core.map.MapManager;
 import com.zioneer.robotscheduler.core.map.MapMetadataParser;
 import com.zioneer.robotscheduler.core.repository.MapArchiveRepository;
@@ -41,7 +42,7 @@ class MapApiContractTest {
     void uploadWhileBound_returns409Result_thenSucceedsAfterRelease() throws Exception {
         MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
         manager.activateFromJson(MAP, null, null);
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties()))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore()))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         try (var binding = manager.bindTask()) {
             mvc.perform(multipart("/api/v1/maps/upload").file(metadata(MAP.replace("v1", "v2"))))
@@ -61,7 +62,7 @@ class MapApiContractTest {
     @Test
     void draftMap_returns400Result() throws Exception {
         MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties()))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore()))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         mvc.perform(multipart("/api/v1/maps/upload").file(metadata(MAP.replace("published", "draft"))))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(10000))
@@ -75,7 +76,7 @@ class MapApiContractTest {
         manager.activateFromJson(MAP, null, null);
         MapStorageProperties props = new MapStorageProperties();
         props.setAttachmentDir(attachmentDir.toString());
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, props))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, props, testStore(attachmentDir)))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         byte[] pkg = zipOf(
                 "map_info.json", MAP.replace("v1", "v2").getBytes(StandardCharsets.UTF_8),
@@ -99,7 +100,11 @@ class MapApiContractTest {
                 .andExpect(jsonPath("$.data.activated").value(true));
         mvc.perform(get("/api/v1/maps/current"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.data.version").value("v2"));
-        var stored = Files.list(attachmentDir).map(p -> p.getFileName().toString()).toList();
+        // 新 key 结构 {mapName}/{version}/{file}：递归收集所有文件名断言
+        var stored = new java.util.ArrayList<String>();
+        try (var walk = Files.walk(attachmentDir)) {
+            walk.filter(Files::isRegularFile).forEach(p -> stored.add(p.getFileName().toString()));
+        }
         assertTrue(stored.stream().anyMatch(n -> n.endsWith("global_map.png")),
                 "应存 png 附件: " + stored);
         assertTrue(stored.stream().noneMatch(n -> n.endsWith(".pgm")),
@@ -113,7 +118,7 @@ class MapApiContractTest {
         MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
         MapStorageProperties props = new MapStorageProperties();
         props.setAttachmentDir(attachmentDir.toString());
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, props))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, props, testStore()))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         byte[] pkg = zipOf(
                 "global_map.png", "fake-png".getBytes(StandardCharsets.UTF_8),
@@ -128,7 +133,7 @@ class MapApiContractTest {
     @Test
     void uploadPackage_notZipFile_returns400() throws Exception {
         MapManager manager = new MapManager(new MapMetadataParser(), mock(MapArchiveRepository.class));
-        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties()))
+        var mvc = MockMvcBuilders.standaloneSetup(new MapController(manager, new MapStorageProperties(), testStore()))
                 .setControllerAdvice(new MapExceptionHandler(), new ApiExceptionHandler()).build();
         mvc.perform(multipart("/api/v1/maps/upload-package").file(new MockMultipartFile("package",
                         "map.zip", "application/zip", "not-a-zip".getBytes(StandardCharsets.UTF_8))))
@@ -146,5 +151,13 @@ class MapApiContractTest {
             }
         }
         return out.toByteArray();
+    }
+
+    private static LocalMapAttachmentStore testStore() {
+        return new LocalMapAttachmentStore(java.nio.file.Path.of("target/test-attachments"));
+    }
+
+    private static LocalMapAttachmentStore testStore(java.nio.file.Path dir) {
+        return new LocalMapAttachmentStore(dir);
     }
 }

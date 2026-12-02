@@ -131,6 +131,24 @@ public class MapManager {
         return metadata;
     }
 
+    /** 预读地图名（附件存储 key 用；解析失败返回 _fallback，附件仍可上传仅归属弱化）。 */
+    public String peekMapName(String json) {
+        try {
+            return parser.parse(json).getMapName();
+        } catch (RuntimeException e) {
+            return "_fallback";
+        }
+    }
+
+    /** 预读版本（同 {@link #peekMapName}）。 */
+    public String peekVersion(String json) {
+        try {
+            return parser.parse(json).getVersionInfo().getVersion();
+        } catch (RuntimeException e) {
+            return "_fallback";
+        }
+    }
+
     private MapArchive archive(MapMetadata metadata, String json, String pgmPath, String yamlPath) {
         MapArchive archive = new MapArchive();
         archive.setMapName(metadata.getMapName());

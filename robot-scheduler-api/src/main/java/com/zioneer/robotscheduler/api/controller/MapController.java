@@ -44,6 +44,7 @@ public class MapController {
 
     private final MapManager mapManager;
     private final com.zioneer.robotscheduler.api.config.MapStorageProperties storageProperties;
+    private final com.zioneer.robotscheduler.core.map.MapAttachmentStore attachmentStore;
 
     @Operation(summary = "上传并激活地图（multipart: metadata.json 必填，map.png / map.yaml 可选附件）",
             description = "仅 published 版本可激活；有任务绑定或交通占用（停止确认中）时返回 HTTP 409 + Result 失败信封")
@@ -53,8 +54,10 @@ public class MapController {
             @RequestPart(value = "pgm", required = false) MultipartFile pgmFile,
             @RequestPart(value = "yaml", required = false) MultipartFile yamlFile) throws IOException {
         String metadataJson = new String(metadataFile.getBytes(), StandardCharsets.UTF_8);
-        String pgmPath = storeAttachment(pgmFile);
-        String yamlPath = storeAttachment(yamlFile);
+        String mapName = mapManager.peekMapName(metadataJson);
+        String version = mapManager.peekVersion(metadataJson);
+        String pgmPath = storeAttachment(mapName, version, pgmFile);
+        String yamlPath = storeAttachment(mapName, version, yamlFile);
         MapMetadata metadata = mapManager.activateFromJson(metadataJson, pgmPath, yamlPath);
         return activatedResult(metadata);
     }
@@ -66,8 +69,12 @@ public class MapController {
     public Result<MapUploadResult> uploadPackage(
             @RequestPart("package") MultipartFile packageFile) throws IOException {
         MapPackageFiles pkg = extractMapPackage(packageFile);
-        String imageAttachment = pkg.image() == null ? null : storeBytes(pkg.imageName(), pkg.image());
-        String yamlAttachment = pkg.yaml() == null ? null : storeBytes(pkg.yamlName(), pkg.yaml());
+        String mapName = mapManager.peekMapName(pkg.metadataJson());
+        String version = mapManager.peekVersion(pkg.metadataJson());
+        String imageAttachment = pkg.image() == null ? null
+                : attachmentStore.put(mapName, version, pkg.imageName(), pkg.image());
+        String yamlAttachment = pkg.yaml() == null ? null
+                : attachmentStore.put(mapName, version, pkg.yamlName(), pkg.yaml());
         MapMetadata metadata = mapManager.activateFromJson(pkg.metadataJson(), imageAttachment, yamlAttachment);
         return activatedResult(metadata);
     }
@@ -192,25 +199,22 @@ public class MapController {
             return org.springframework.http.ResponseEntity.notFound().build();
         }
         try {
-            String pgmPath = getPgmPathFromStorage();
-            if (pgmPath == null) {
+            String pgmHandle = getPgmPathFromStorage();
+            if (pgmHandle == null) {
                 return org.springframework.http.ResponseEntity.notFound().build();
             }
-            java.nio.file.Path pgm = java.nio.file.Path.of(pgmPath);
-            if (!java.nio.file.Files.exists(pgm)) {
+            byte[] imageBytes = attachmentStore.get(pgmHandle).orElse(null);
+            if (imageBytes == null) {
                 return org.springframework.http.ResponseEntity.notFound().build();
             }
-            // 优先找同名 PNG
-            java.nio.file.Path png = pgm.resolveSibling(
-                    pgm.getFileName().toString().replaceAll("\\.p[bgn]m?$", ".png"));
-            if (java.nio.file.Files.exists(png)) {
+            // PNG 直出；PGM/PBM 转 PNG（P5 二进制灰度图）
+            if (pgmHandle.toLowerCase().endsWith(".png")) {
                 return org.springframework.http.ResponseEntity.ok()
                         .header("Content-Type", "image/png")
                         .header("Cache-Control", "max-age=30")
-                        .body(java.nio.file.Files.readAllBytes(png));
+                        .body(imageBytes);
             }
-            // PGM 转 PNG（P5 二进制灰度图）
-            byte[] pngBytes = convertPgmToPng(java.nio.file.Files.readAllBytes(pgm));
+            byte[] pngBytes = convertPgmToPng(imageBytes);
             if (pngBytes != null) {
                 return org.springframework.http.ResponseEntity.ok()
                         .header("Content-Type", "image/png")
@@ -285,12 +289,13 @@ public class MapController {
         MapGeoData data = new MapGeoData();
         data.setLoaded(true);
         try {
-            String yamlPath = getYamlPathFromStorage();
-            if (yamlPath != null && java.nio.file.Files.exists(java.nio.file.Path.of(yamlPath))) {
+            String yamlHandle = getYamlPathFromStorage();
+            byte[] yamlBytes = yamlHandle == null ? null : attachmentStore.get(yamlHandle).orElse(null);
+            if (yamlBytes != null) {
                 // 简易 YAML 解析（只需几个标量字段）
                 java.util.Properties props = new java.util.Properties();
                 try (var reader = new java.io.StringReader(
-                        java.nio.file.Files.readString(java.nio.file.Path.of(yamlPath))
+                        new String(yamlBytes, StandardCharsets.UTF_8)
                                 .replaceAll(":", "=")
                                 .replaceAll("#.*\\n", "\n"))) {
                     props.load(reader);
@@ -469,18 +474,10 @@ public class MapController {
                 .toList();
     }
 
-    private String storeAttachment(MultipartFile file) throws IOException {
+    private String storeAttachment(String mapName, String version, MultipartFile file) throws IOException {
         if (file == null || file.isEmpty()) {
             return null;
         }
-        return storeBytes(file.getOriginalFilename(), file.getBytes());
-    }
-
-    private String storeBytes(String filename, byte[] content) throws IOException {
-        Path dir = Path.of(storageProperties.getAttachmentDir());
-        Files.createDirectories(dir);
-        Path target = dir.resolve(System.currentTimeMillis() + "_" + filename);
-        Files.write(target, content);
-        return target.toString();
+        return attachmentStore.put(mapName, version, file.getOriginalFilename(), file.getBytes());
     }
 }
