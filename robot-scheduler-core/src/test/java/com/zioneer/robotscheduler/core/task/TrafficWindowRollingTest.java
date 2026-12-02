@@ -187,7 +187,7 @@ class TrafficWindowRollingTest {
                                 && status.equals(state.status()))));
     }
 
-    /** 初始窗口只锁前 K=2 段 + 目标点提前锁；后半段路线不进 registry。 */
+    /** 初始窗口只锁前 K=2 段；目标点临近锁（openTCS 语义：随最后一段扩租进入租约，不提前锁）。 */
     @Test
     void rollingWindow_locksOnlyFirstTwoSegmentsAndTargetUpfront() {
         robotReady("R1", 0, 0);
@@ -197,8 +197,9 @@ class TrafficWindowRollingTest {
                 assertThat(issuedNavigations).isNotEmpty());
         assertThat(trafficRegistry.heldSegmentsOf("R1"))
                 .containsExactlyInAnyOrder(SEG_AB, SEG_BC);
-        // 目标点受理即锁（防远程目标被抢白走一趟）
-        assertThat(trafficRegistry.heldWaypointsOf("R1")).contains("WP_E");
+        // 目标点不提前锁（提前锁是 full-route 思维残留：30 车高密度下场外车
+        // 随机撞上被锁目标空等 300s 实测 42/100；rolling 下被抢损失只有最后 K 段）
+        assertThat(trafficRegistry.heldWaypointsOf("R1")).doesNotContain("WP_E");
     }
 
     /** 走过的段即时释放、窗口前移：到 B 后 A-B 段腾空、C-D 段前瞻补入。 */

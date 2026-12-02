@@ -926,6 +926,17 @@ public class TaskExecutionEngine {
                                         + " 驻留占用（对方静止不动），请重选目标或等待其离开");
                         return WindowGate.FAIL;
                     }
+                    String leaseOwner = trafficRegistry.waypointOwnerOf(to);
+                    if (leaseOwner != null && !leaseOwner.equals(robotCode)) {
+                        // 临近锁的必然竞争场景：目标被对方任务租约持有（对方正在来的路上）。
+                        // 等待有界（对方终态后必然让出）——不快速失败，让循环正常等；
+                        // 但若对方路线已不含此目标（改道后残留锁），死等无意义——
+                        // 等满扩租上限后改道判定会发现绕行也回不来，以精准原因失败
+                        publishRaw(kernelTaskId, null, robotCode, goal, "underway", null,
+                                String.format("目标竞争: %s 正被 %s 的任务锁定（临近锁等待，已等 %ds）",
+                                        to, leaseOwner, (System.currentTimeMillis() - startedAt) / 1000),
+                                withAssignmentTrace(state, Map.of()));
+                    }
                 }
                 waitIntents.record(robotCode, kernelTaskId, List.of(segmentId), Set.of(to));
                 String opposing = routeRegistry.findOpposingRobot(robotCode, List.of(from, to));
@@ -987,8 +998,8 @@ public class TaskExecutionEngine {
         int window = Math.min(windowProperties.getWindowSegments(), segmentIds.size());
         List<String> windowWaypoints = reroute.waypointIds()
                 .subList(0, Math.min(window + 1, reroute.waypointIds().size()));
+        // 临近锁同初始窗口：目标随最后一段扩租进入租约，不提前锁
         Set<String> windowHolds = new java.util.HashSet<>(windowWaypoints);
-        windowHolds.add(target.getId());
         String opposing = routeRegistry.findOpposingRobot(robotCode, windowWaypoints);
         if (opposing != null || !trafficRegistry.tryAcquire(robotCode, segmentIds.subList(0, window),
                 windowHolds, Duration.ofMinutes(30))) {
@@ -1658,8 +1669,10 @@ public class TaskExecutionEngine {
         List<String> windowSegments = segmentIds.subList(0, window);
         List<String> windowWaypoints = route.waypointIds()
                 .subList(0, Math.min(window + 1, route.waypointIds().size()));
+        // openTCS 语义：目标点不提前锁，随最后一段的扩租进入租约（临近锁）。
+        // 提前锁是 full-route 思维的残留——rolling 下目标被抢损失只有最后 K 段，
+        // 而提前锁让 30 车高并发下场外车随机撞上被锁目标空等 300s（实测 42/100）。
         Set<String> windowHolds = new java.util.HashSet<>(windowWaypoints);
-        windowHolds.add(target.getId());
         // claim 提前注册：等待中的路线意图对其他机器人的对向检测可见（acquire 成功后 :537 幂等覆盖）
         routeRegistry.register(robotCode, kernelTaskId, resolveFloorId(state, state.goal()),
                 route.waypointIds(), graph);
