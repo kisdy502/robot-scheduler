@@ -65,13 +65,13 @@ SELECT count(*) FROM flyway_schema_history;   -- 老库 12
 ### 本地连接切换：本机 docker → 开发环境（2026-12-01）
 
 本机日常开发（IDEA 无 profile 直跑 / compose / start-dev.ps1）的 PG、Redis、RMS 全部由本机 docker 切到开发环境。
-**已实测结论**：开发 PG 上 `robot_user/robot_password` 认证失败（FATAL: password authentication failed），开发库实际账号为 `postgres/postgres`；开发实例原本**没有** `scheduler_service` 库（实例上只有 robot-management-service / taskflow-management-service 等），已建库并跑 V1。
+**已实测结论**：开发 PG 上 `robot_user` 账号认证失败（FATAL: password authentication failed），开发库实际账号为 `postgres`（密码见仓库根 `.env`，文档不入真实值）；开发实例原本**没有** `scheduler_service` 库（实例上只有 robot-management-service / taskflow-management-service 等），已建库并跑 V1。
 MinIO 代码尚未接入（`MapStorageProperties` 仅注释预留），本次不涉及。
 
 | 依赖 | 本机 docker（备用，保留） | 开发环境（当前默认） |
 |---|---|---|
-| PostgreSQL | `127.0.0.1:55432` robot_user/robot_password | `10.6.43.12:31543` postgres/postgres，库 `scheduler_service`（集群内地址 `dev-postgresql.middleware.svc.cluster.local:5432`，本机不可达，仅部署用） |
-| Redis | `127.0.0.1:6379` 无密码 | `10.6.43.16:6379` 密码 `redis_asrSrT`（单节点，非哨兵；哨兵 `10.6.43.12~14:26379` 未采用） |
+| PostgreSQL | `127.0.0.1:55432` robot_user | `10.6.43.12:31543` postgres，库 `scheduler_service`（密码见 `.env`；集群内地址 `dev-postgresql.middleware.svc.cluster.local:5432`，本机不可达，仅部署用） |
+| Redis | `127.0.0.1:6379` 无密码 | `10.6.43.16:6379` 带密码（见 `.env`；单节点，非哨兵；哨兵 `10.6.43.12~14:26379` 未采用） |
 | RMS | `http://127.0.0.1:18083` | `https://sz-robot-admin.zioneer.com/robot-management-service`（客户端在其后拼 `api/v1/robot-management/rmf/**`） |
 
 | 文件 | 改动 |
@@ -95,8 +95,8 @@ SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND t
 ```
 
 ```bash
-# Redis：期望 PONG
-redis-cli -h 10.6.43.16 -p 6379 -a redis_asrSrT ping
+# Redis：期望 PONG（密码从 .env 取：$REDIS_PASSWORD）
+redis-cli -h 10.6.43.16 -p 6379 -a "$REDIS_PASSWORD" ping
 # RMS：期望 HTTP 200 且 status=0（2026-12-01 实测 dev 上该 fleet 13 台机器人全部 offline，status/inventory 返回 robots=[] 属正常）
 curl -s "https://sz-robot-admin.zioneer.com/robot-management-service/api/v1/robot-management/rmf/fleets/RG_20260407_00001/status"
 # 服务启动后：期望 UP，日志 HikariPool 连到 10.6.43.12:31543
@@ -117,12 +117,15 @@ curl -s http://127.0.0.1:8877/actuator/health
 
 1. 备份数据库（`pg_dump`）
 2. 跑 `robot-scheduler-flyway` 迁移（老库带 `FLYWAY_BASELINE_ON_MIGRATE=true`，新库不带）
-3. 启动 robot-scheduler 服务（启动不再自动建表）
-4. 核对：`robot_scheduler_flyway_history` 内容 + 业务表行数 + `/api/v1/runtime/fleets/snapshot` 正常
-5. 1.0 之后结构变更一律新增 `V2__xxx.sql`，禁止改动已发布的 V1
+3. 准备环境密钥：按 `.env.example` 在部署机准备同名环境变量（本地 `.env` / compose env_file / K8s Secret / systemd EnvironmentFile 任一），**仓库与镜像内不含任何真实值**
+4. 启动 robot-scheduler 服务（启动不再自动建表；缺任一环境变量会启动失败并报缺失键名）
+5. 核对：`robot_scheduler_flyway_history` 内容 + 业务表行数 + `/api/v1/runtime/fleets/snapshot` 正常
+6. 1.0 之后结构变更一律新增 `V2__xxx.sql`，禁止改动已发布的 V1
 
 ## 变更记录
 
+- 2026-12-19 dev：**敏感配置出库（.env 方案落地）**——仓库不再携带任何环境真实值（地址/账号密码）。`application.yml` 的 DB/Redis/RMS/MinIO 连接默认值改裸占位符（`${DB_PASSWORD}` 等，缺变量启动即失败并报缺失键名），新增 `spring.config.import=optional:file:./.env[.properties]`（IDEA / `java -jar` 直跑自动加载仓库根 `.env`；boot 模块为工作目录时向上找一级）。新增 `.env`（gitignore，唯一密钥源）与 `.env.example`（模板入库，含生产注入说明）；`local-dev/docker-compose*.yml` 改 `env_file: ../.env` 并删除字面密钥；`scripts/start-dev.ps1` / `start-local.ps1` 删除全部密钥导出；`application-idea.yml` 账号密码改占位（切本机 docker 时在 `.env` 填本机值）。**换环境=只改 `.env` 或注入同名环境变量，代码零改动**；生产/K8s 用 Secret 注入即可。历史 commit 中的旧开发环境值不清洗（内网低敏感，用户决策保留）；若仓库将来转公开，先轮换开发环境密钥即可使历史泄露失效。
+- 2026-12-14 dev：**失联停止确认加速降级（offline 感知）**——2026-12-14 实录：仿真机 VM 反复掉线（一天 3 次），每次掉线挂起的 stopHolds 都重置 10 分钟降级时钟，切图窗口反复被 409 挡住；离线机器人永远等不到静止确认帧，等满 10 分钟没有意义。`StopHoldDegradeScheduler` 新增离线判定（`FleetStateMirror` 状态帧 15s TTL；镜像中查无此机器人视为离线），离线挂起适用独立短阈值 `robot.scheduler.map.stop-hold-offline-degrade-millis`（默认 120s，环境变量 `MAP_STOP_HOLD_OFFLINE_DEGRADE_MILLIS`）；在线挂起仍用完整 `stop-hold-degrade-millis`（慢确认/重发中不误伤）。降级审计区分「失联加速降级」与「停止确认超时降级」。切图排空路径（60s 均一阈值）行为不变。无 DB/MQ/契约改动；重启服务生效。
 - 2026-12-02 dev：**异步切图（层次 2）+ 失联停止确认超时降级落地**——切图从"同步 409 打脸"升级为"一键受理、后台排空、自动落地"。新端点 `POST /api/v1/maps/switch-request`（multipart package，**202 Accepted** + switch_id）与 `GET /api/v1/maps/switch-request/{id}`（phase: pending/draining/switching/done/failed；failed 携带 message 与 blocking_robots 阻塞明细）；后台编排：等门禁收口 → 激活 → done；排空超时（`switch-drain-timeout-seconds`，默认 300s，MAP_SWITCH_DRAIN_TIMEOUT）failed 带明细。**失联防御根治**：stopHolds 挂起超时（`stop-hold-degrade-millis`，默认 10 分钟，MAP_STOP_HOLD_DEGRADE_MILLIS）自动降级——释放冻结预约、保留驻留障碍、不再挡切图（四种触发实录的根治：失联/地图不一致/进程被杀/重启残留）；`StopHoldDegradeScheduler`（30s 周期）+ 切图排空期主动降级（60s 阈值加速收口）；降级落库（重启不复活）。无 DB/MQ 改动；前端可切到异步端点获得进度条体验（旧同步端点保留兼容）。
 - 2026-12-02 dev：**地图附件对象存储（MinIO）落地**（商用标配三件套之一，用户架构决策）。新附件写入 MinIO（key=`{mapName}/{version}/{fileName}`，平铺目录时代无法辨认归属的痛点修复），句柄（`minio://bucket/key`）存 t_map_metadata 的 pgm_path/yaml_path 字段（**无 DDL 变化**）；读取双兼容——存量存档的本地路径句柄照常读（Composite 按 supports 分发），配置 `attachment-store: local` 可整体切回本地目录。新增配置 `robot.scheduler.map.attachment-store`（minio|local，默认 minio）+ minio-endpoint/access-key/secret-key/bucket（环境变量 MAP_ATTACHMENT_STORE / MAP_MINIO_* 覆盖）；新增依赖 io.minio:minio:8.5.12（persistence 模块）。**发布依赖：部署环境需可达的 MinIO/对象存储端点**（开发环境 ceph-rgw 现成）；无 MinIO 时设 MAP_ATTACHMENT_STORE=local 兜底。附件本地实现同步升级 key 结构（{map}/{version}/ 子目录）+ 原子写。
 - 2026-12-02 dev：交管批次收官（8 commit）：滚动窗口 K=2（openTCS 语义）+ 目标临近锁（提前锁为 full-route 思维残留，30 车实测 42/100 空等超时，已删）+ 死锁解环（victim 入度优先 + 90s 冷却）+ 原子水位门（max-concurrent-windows，check-and-acquire 单临界区）+ 停止确认重发异步化 + DB 连接池 30 预热。容量指标受开发环境 DB 连接质量制约（池 total=0、PG 主动断连），交管逻辑各组件单独验证通过，容量复测待生产独享 PG。

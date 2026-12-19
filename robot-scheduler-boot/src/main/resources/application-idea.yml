@@ -1,8 +1,8 @@
-# 【本机 docker 备用 profile】2026-12-01 起默认连接已切到开发环境（见 application.yml），此文件保留
-# 本机 docker 栈的全部连接参数，换新电脑 / 本机 docker 就绪后切回：-Dspring.profiles.active=idea
-# 使用：Run Configuration 的 VM 参数 -Dspring.profiles.active=idea（内置全部依赖地址，无需环境变量）
+# 【本机 docker 备用 profile】2026-12-01 起默认连接已切到开发环境（连接值见 .env，不入库），此文件保留
+# 换新电脑 / 本机 docker 就绪后切回：-Dspring.profiles.active=idea，并把仓库根 .env 的
+# DB_*/REDIS_* 各键改成本机栈值（模板见 .env.example 尾部注释）
 # 指向本机 qc-robot 平台栈（root-manager-platform-run/infrastructure）：
-#   1. PG 容器 robot-postgres（127.0.0.1:55432，robot_user/robot_password，库 scheduler_service）
+#   1. PG 容器 robot-postgres（127.0.0.1:55432，库 scheduler_service）
 #   2. Redis：robot-redis（127.0.0.1:6379，无密码）
 #   3. RMS：robot-management-service-local 容器（127.0.0.1:18083）
 server:
@@ -11,8 +11,9 @@ server:
 spring:
   datasource:
     url: jdbc:postgresql://127.0.0.1:55432/scheduler_service?stringtype=unspecified
-    username: robot_user
-    password: robot_password
+    # 账号密码来自 .env（切回本机栈时在 .env 填本机值；仓库不带任何真实凭据）
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
   data:
     redis:
       host: 127.0.0.1

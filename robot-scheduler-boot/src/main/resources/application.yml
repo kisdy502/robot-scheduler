@@ -4,13 +4,17 @@ server:
 spring:
   application:
     name: robot-scheduler
+  # 环境真实值（地址/账号密码）全部来自 .env 或环境变量，仓库零敏感信息：
+  # 直跑自动加载仓库根 .env（boot 模块为工作目录时向上找一级）；缺变量启动即失败，快速暴露配置缺失
+  config:
+    import:
+      - "optional:file:./.env[.properties]"
+      - "optional:file:./../.env[.properties]"
   datasource:
     # stringtype=unspecified：MyBatis-Plus JacksonTypeHandler 写 jsonb 的前提
-    # 默认连开发环境 PG 15.16（本地直连 10.6.43.12:31543，库 scheduler_service，2026-12-01 已建库 + flyway V1）
-    # 本机 docker 旧连接（robot-postgres 127.0.0.1:55432）备用：-Dspring.profiles.active=idea
-    url: jdbc:postgresql://${DB_HOST:10.6.43.12}:${DB_PORT:31543}/${DB_NAME:scheduler_service}?stringtype=unspecified
-    username: ${DB_USERNAME:postgres}
-    password: ${DB_PASSWORD:postgres}
+    url: jdbc:postgresql://${DB_HOST}:${DB_PORT:5432}/${DB_NAME}?stringtype=unspecified
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
     hikari:
       # 30 车压测实测：瞬时 20+ 线程抢连接（任务事件+交通审计+使用权三类落库并发），
       # 池渐进扩容跟不上 → 356 次 5s 超时 → 落库失败触发 retainAndStop 冻结占用 →
@@ -26,10 +30,9 @@ spring:
     enabled: false
   data:
     redis:
-      # 开发环境单节点 redis（非集群，本地直连 10.6.43.16:6379，带密码）
-      host: ${REDIS_HOST:10.6.43.16}
+      host: ${REDIS_HOST}
       port: ${REDIS_PORT:6379}
-      password: ${REDIS_PASSWORD:redis_asrSrT}
+      password: ${REDIS_PASSWORD}
       timeout: 3s
   servlet:
     multipart:
@@ -92,9 +95,9 @@ robot:
       low-battery-threshold-percent: ${CHARGE_LOW_BATTERY:20.0}
       scan-interval-millis: 30000
     rms:
-      # 开发环境 RMS（深圳质检开发环境网关，带 /robot-management-service 路径前缀；客户端在其后拼 api/v1/robot-management/rmf/**）
-      base-url: ${RMS_BASE_URL:https://sz-robot-admin.zioneer.com/robot-management-service}
-      fleet-name: ${RMS_FLEET_NAME:RG_20260407_00001}
+      # RMS 网关地址与车队号来自 .env 或环境变量（客户端在其后拼 api/v1/robot-management/rmf/**）
+      base-url: ${RMS_BASE_URL}
+      fleet-name: ${RMS_FLEET_NAME}
       connect-timeout-seconds: 3.0
       read-timeout-seconds: 15.0
       mock-enabled: ${RMS_MOCK_ENABLED:false}
@@ -114,15 +117,18 @@ robot:
       # minio：新附件写 MinIO（key={mapName}/{version}/{file}，附件归属可辨认）；local：写本地目录
       # 读取始终双兼容：存量存档的本地路径句柄照常读（Composite 分发）
       attachment-store: ${MAP_ATTACHMENT_STORE:minio}
-      minio-endpoint: ${MAP_MINIO_ENDPOINT:http://127.0.0.1:9001}
-      minio-access-key: ${MAP_MINIO_ACCESS_KEY:minioadmin}
-      minio-secret-key: ${MAP_MINIO_SECRET_KEY:minioadmin}
-      minio-bucket: ${MAP_MINIO_BUCKET:robot-scheduler-map-attachments}
+      minio-endpoint: ${MAP_MINIO_ENDPOINT}
+      minio-access-key: ${MAP_MINIO_ACCESS_KEY}
+      minio-secret-key: ${MAP_MINIO_SECRET_KEY}
+      minio-bucket: ${MAP_MINIO_BUCKET}
       # ---- 异步切图（POST /maps/switch-request：202 受理，后台排空自动激活）----
       # 排空超时（秒）：执行中任务停止确认未收口时 failed + 阻塞机器人列表
       switch-drain-timeout-seconds: ${MAP_SWITCH_DRAIN_TIMEOUT:300}
       # 失联停止确认超时降级（毫秒）：stopHolds 挂起超时释放冻结预约（保留驻留障碍，不挡切图）
       stop-hold-degrade-millis: ${MAP_STOP_HOLD_DEGRADE_MILLIS:600000}
+      # 失联加速阈值（毫秒）：离线机器人永远等不到静止确认帧，适用更短阈值
+      # （2026-12-14 实录：仿真 VM 反复掉线，每次掉线挂起重置 10 分钟时钟，切图窗口反复被挡）
+      stop-hold-offline-degrade-millis: ${MAP_STOP_HOLD_OFFLINE_DEGRADE_MILLIS:120000}
 
 springdoc:
   swagger-ui:
