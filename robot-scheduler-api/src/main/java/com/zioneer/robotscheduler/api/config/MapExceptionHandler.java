@@ -12,10 +12,13 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-/** 地图管理错误使用 Result；不改变调度兼容接口的 FastAPI detail 信封。 */
+/**
+ * 地图管理错误使用 Result；不改变调度兼容接口的 FastAPI detail 信封。
+ */
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice(assignableTypes = MapController.class)
 public class MapExceptionHandler {
+
     @ExceptionHandler(MapActivationConflictException.class)
     public ResponseEntity<Result<Void>> conflict(MapActivationConflictException error) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(Result.fail(error));
