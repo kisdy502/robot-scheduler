@@ -133,8 +133,9 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
         return change(robot, () -> delegate.confirmStopped(robot, point, segment));
     }
     @Override
-    public synchronized java.util.List<String> degradeStaleStopHolds(long timeoutMillis) {
-        java.util.List<String> degraded = delegate.degradeStaleStopHolds(timeoutMillis);
+    public synchronized java.util.List<String> degradeStaleStopHolds(long timeoutMillis, long offlineTimeoutMillis,
+                                                                     java.util.function.Predicate<String> isOffline) {
+        java.util.List<String> degraded = delegate.degradeStaleStopHolds(timeoutMillis, offlineTimeoutMillis, isOffline);
         // 降级落盘：释放的预约必须同步清库，否则重启恢复把冻结复活（0.5.0 触发④教训）
         var map = maps.activeSnapshot().orElse(null);
         for (String robot : degraded) {

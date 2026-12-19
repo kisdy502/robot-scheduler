@@ -81,9 +81,19 @@ public interface TrafficRegistry {
 
     /**
      * 失联停止确认超时降级：挂起超时的 stopHolds 释放冻结预约（保留驻留障碍，
-     * 降级后不挡切图）。返回本次降级的机器人列表。
+     * 降级后不挡切图）。对所有挂起统一适用 timeoutMillis（不区分在线离线）。
      */
     default java.util.List<String> degradeStaleStopHolds(long timeoutMillis) {
+        return degradeStaleStopHolds(timeoutMillis, timeoutMillis, robot -> false);
+    }
+
+    /**
+     * 失联感知停止确认降级：离线机器人（isOffline 判定为 true）适用更短的
+     * offlineTimeoutMillis——离线中永远等不到静止确认帧，长等待没有意义；
+     * 在线挂起仍用完整 timeoutMillis。返回本次降级的机器人列表。
+     */
+    default java.util.List<String> degradeStaleStopHolds(long timeoutMillis, long offlineTimeoutMillis,
+                                                         java.util.function.Predicate<String> isOffline) {
         return java.util.List.of();
     }
 

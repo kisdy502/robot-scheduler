@@ -60,6 +60,27 @@ class InMemoryTrafficRegistryTest {
         assertThat(registry.occupationSnapshot()).containsKey("R1");
     }
 
+    // 场景：失联感知降级——离线机器人走短阈值立即放行，在线挂起仍守完整阈值
+    // （2026-12-14 实录：仿真机 VM 反复掉线，每次掉线挂起重置长阈值时钟，切图窗口反复被挡）
+    @Test
+    void offlineStopHoldDegradesFasterThanOnline() {
+        InMemoryTrafficRegistry registry = new InMemoryTrafficRegistry();
+        registry.tryAcquire("R1", List.of("offline-seg"), Set.of(), Duration.ofMinutes(1));
+        registry.tryAcquire("R2", List.of("online-seg"), Set.of(), Duration.ofMinutes(1));
+        registry.retainUntilStopped("R1", "robot offline");
+        registry.retainUntilStopped("R2", "stop pending");
+        List<String> degraded = registry.degradeStaleStopHolds(10_000, 0, "R1"::equals);
+        assertThat(degraded).containsExactly("R1");
+        assertThat(registry.isAwaitingStop("R1")).isFalse();
+        assertThat(registry.isAwaitingStop("R2")).isTrue();
+        // R1 的冻结预约已释放可复用；R2 的仍冻结
+        assertThat(registry.tryAcquire("R3", List.of("offline-seg"), Set.of(), Duration.ofMinutes(1))).isTrue();
+        assertThat(registry.tryAcquire("R3", List.of("online-seg"), Set.of(), Duration.ofMinutes(1))).isFalse();
+        // 在线阈值到点后同样放行（均一阈值语义不受影响）
+        assertThat(registry.degradeStaleStopHolds(0, 0, robot -> false)).containsExactly("R2");
+        assertThat(registry.isAwaitingStop("R2")).isFalse();
+    }
+
     // 场景：到达释放+驻留的原子性（幽灵窗口回归）；预期：调用返回瞬间其他机器人拿不到该点租约
     @Test
     void releaseAllAndDwell_blocksOthersImmediately_noGhostWindow() {

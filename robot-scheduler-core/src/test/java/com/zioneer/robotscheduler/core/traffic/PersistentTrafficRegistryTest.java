@@ -111,6 +111,27 @@ class PersistentTrafficRegistryTest {
         assertThat(new PersistentTrafficRegistry(store, RecoveryTestMaps.loaded()).isAwaitingStop("R1")).isTrue();
     }
 
+    // 失联加速降级：离线挂起走短阈值并落库清行（重启不复活）；在线挂起不动。
+    @Test
+    void offlineAwareDegradeClearsRowForRestart() {
+        var store = new InMemoryRobotRuntimeRepository();
+        var traffic = new PersistentTrafficRegistry(store, RecoveryTestMaps.loaded());
+        traffic.tryAcquire("R1", List.of("S"), Set.of("W0"), Duration.ofMinutes(1));
+        traffic.retainUntilStopped("R1", "robot offline");
+        traffic.tryAcquire("R2", List.of("S2"), Set.of(), Duration.ofMinutes(1));
+        traffic.retainUntilStopped("R2", "online pending");
+        var degraded = traffic.degradeStaleStopHolds(10_000, 0, "R1"::equals);
+        assertThat(degraded).containsExactly("R1");
+        assertThat(traffic.isAwaitingStop("R1")).isFalse();
+        assertThat(traffic.tryAcquire("R3", List.of("S"), Set.of(), Duration.ofMinutes(1))).isTrue();
+        assertThat(traffic.isAwaitingStop("R2")).isTrue();
+        // 落库已清：重启后 R1 不再复活挂起；R2 仍恢复为待停止确认 + 冻结预约
+        var restarted = new PersistentTrafficRegistry(store, RecoveryTestMaps.loaded());
+        assertThat(restarted.isAwaitingStop("R1")).isFalse();
+        assertThat(restarted.isAwaitingStop("R2")).isTrue();
+        assertThat(restarted.occupiedSegments()).contains("S2");
+    }
+
     // 静止位置帧不重复写正本，失败回滚的变更也不能被审计为已经成功放行。
     @Test
     void unchangedDwellSkipsWriteAndFailedChangeDoesNotEmitCommittedAudit() {

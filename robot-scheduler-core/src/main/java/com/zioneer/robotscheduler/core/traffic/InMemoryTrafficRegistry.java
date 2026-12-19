@@ -237,27 +237,31 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
     }
 
     /**
-     * 失联停止确认超时降级：挂起超过 timeoutMillis 且机器人仍处停止确认时，
-     * 释放冻结的路线预约（物理上它早已不在移动），保留既有驻留为障碍——
-     * 降级后不再算切图阻塞项（hasBlockingOccupations 不含）。
-     * 触发场景（2026-12-01/02 四种触发实录）：机器人失联/地图不一致/被杀进程
-     * 挂起 stopHolds 后永远无法静止帧确认，切图门禁被永久卡死。
+     * 失联感知停止确认降级：挂起超阈值且机器人仍处停止确认时，释放冻结的路线预约
+     * （物理上它早已不在移动），保留既有驻留为障碍——降级后不再算切图阻塞项。
+     * 离线中的机器人永远等不到静止确认帧，适用更短的 offlineTimeoutMillis
+     * （2026-12-14 实录：仿真机 VM 反复掉线，每次掉线挂起重置 10 分钟时钟，切图反复被挡）；
+     * 在线挂起（慢确认/重发中）仍用完整 timeoutMillis。
      *
      * @return 本次实际降级的机器人列表（审计用）
      */
     @Override
-    public synchronized List<String> degradeStaleStopHolds(long timeoutMillis) {
+    public synchronized List<String> degradeStaleStopHolds(long timeoutMillis, long offlineTimeoutMillis,
+                                                           java.util.function.Predicate<String> isOffline) {
         long now = System.currentTimeMillis();
         List<String> degraded = new java.util.ArrayList<>();
         for (var entry : Map.copyOf(stopHoldsAt).entrySet()) {
+            String robot = entry.getKey();
             long heldAt = entry.getValue() == 0 ? degradeBaselineMillis : entry.getValue();
-            if (now - heldAt >= timeoutMillis) {
-                String robot = entry.getKey();
+            boolean offline = isOffline.test(robot);
+            long effectiveTimeout = offline ? offlineTimeoutMillis : timeoutMillis;
+            if (now - heldAt >= effectiveTimeout) {
                 stopHoldsAt.remove(robot);
                 stopAcceptedByRobot.remove(robot);
                 doReleaseAll(robot);
                 audit(robot, "STOP_HOLD_DEGRADED", List.of(),
-                        "停止确认超时降级（挂起 " + (now - heldAt) / 1000 + "s），释放冻结预约，保留驻留障碍");
+                        (offline ? "失联加速降级" : "停止确认超时降级") + "（挂起 " + (now - heldAt) / 1000
+                                + "s），释放冻结预约，保留驻留障碍");
                 degraded.add(robot);
             }
         }
