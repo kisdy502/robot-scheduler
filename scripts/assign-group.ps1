@@ -1,5 +1,5 @@
 param([string[]]$Codes)
-$BaseUrl = "http://127.0.0.1:18083"
+$BaseUrl = "https://sz-robot-admin.zioneer.com/robot-management-service"
 $Group = "RG_20260407_00001"
 
 function Get-RmsJson([string]$Uri) {

@@ -42,7 +42,8 @@ zenoh:
   namespace: qc-robot
 
 robot_management:
-  base_url: http://127.0.0.1:18083
+  # 2026-12-15：本机 18083 旧适配器已废弃，mock 直连开发 RMS 网关（与调度 side 的 RMS_BASE_URL 同源）
+  base_url: https://sz-robot-admin.zioneer.com/robot-management-service
   enabled: true
   group_no: RG_20260407_00001
   group_name: RG_20260407_00001

@@ -527,7 +527,12 @@ function Run-Parent {
     if ($RobotNamePrefix -ne "") {
         $onlineRobots = @($onlineRobots | Where-Object { $_.robot_name -like "$RobotNamePrefix*" })
     }
-    $online = @($onlineRobots | Select-Object -ExpandProperty robot_code)
+    # 地图不一致的机器人永不可派（异常样本留在车队观测，不建车道空转烧 15 分钟就绪超时）
+    $mismatched = @($onlineRobots | Where-Object { $_.dispatch_blocked_reason -like "地图不一致*" } |
+        Select-Object -ExpandProperty robot_code)
+    if ($mismatched.Count -gt 0) { Write-Output ("[stress] map-mismatched (no lane): " + ($mismatched -join ", ")) }
+    $online = @($onlineRobots | Where-Object { $_.dispatch_blocked_reason -notlike "地图不一致*" } |
+        Select-Object -ExpandProperty robot_code)
     if ($online.Count -eq 0) { Write-Output "no online robot, exit"; return }
     if ($RobotNamePrefix -ne "") { Write-Output ("[stress] lane filter: robot_name like {0}* (real robots excluded)" -f $RobotNamePrefix) }
     Write-Output ("[stress] online robots: " + ($online -join ", "))
