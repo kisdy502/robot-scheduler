@@ -98,6 +98,16 @@ public interface TrafficRegistry {
     }
 
     /**
+     * 管理员强制降级指定机器人的停止确认挂起（force-release-robot 与超时降级同通路统一）：
+     * 释放冻结路线预约、保留驻留障碍，降级后不再挡切图门禁。
+     *
+     * @return 是否存在挂起并被解除（无挂起返回 false）
+     */
+    default boolean forceReleaseStopHold(String robotCode, String reason) {
+        return false;
+    }
+
+    /**
      * 清理可释放的路线预约；不强制解除停止确认保留或物理驻留。
      */
     default void clearAll() {
@@ -138,6 +148,14 @@ public interface TrafficRegistry {
      * 位置跟踪会在新图上重新吸附登记；挡驻留只会让空闲机器人卡死切图。
      */
     boolean hasBlockingOccupations();
+
+    /**
+     * 切图阻塞机器人明细（与 {@link #hasBlockingOccupations()} 同判据：
+     * 任务租约非空或停止确认挂起；静止驻留不算），409 文案与异步排空超时明细用。
+     */
+    default java.util.List<String> blockingOccupationRobots() {
+        return java.util.List.of();
+    }
 
     /**
      * 切图清理：任务预约、停止确认、驻留全部清空。

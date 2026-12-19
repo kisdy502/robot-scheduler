@@ -118,12 +118,47 @@ class MapManagerTest {
     void trafficIncludingDwell_blocksActivation() {
         manager.activateFromJson(json("v1", 1), null, null);
         InMemoryTrafficRegistry traffic = new InMemoryTrafficRegistry();
-        manager.setActivationBlocked(() -> !traffic.occupationSnapshot().isEmpty());
+        manager.setActivationBlockers(() -> traffic.occupationSnapshot().isEmpty()
+                ? java.util.List.of() : java.util.List.copyOf(traffic.occupationSnapshot().keySet()));
         traffic.updateDwell("R1", "A", null);
         assertThatThrownBy(() -> manager.activateFromJson(json("v2", 10), null, null))
                 .isInstanceOf(MapActivationConflictException.class).hasMessageContaining("交通占用");
         traffic.updateDwell("R1", null, null);
         manager.activateFromJson(json("v2", 10), null, null);
+        assertThat(manager.activeSnapshot().orElseThrow().version()).isEqualTo("v2");
+    }
+
+    // 场景：门禁阻塞清单非空时同步切图被拒；预期：409 文案携带阻塞机器人明细
+    @Test
+    void activationConflictMessageListsBlockingRobots() {
+        manager.activateFromJson(json("v1", 1), null, null);
+        manager.setActivationBlockers(java.util.List::of);
+        manager.activateFromJson(json("v2", 10), null, null); // 空清单放行基线
+        manager.setActivationBlockers(() -> java.util.List.of("RB_A", "RB_B"));
+        assertThatThrownBy(() -> manager.activateFromJson(json("v3", 20), null, null))
+                .isInstanceOf(MapActivationConflictException.class)
+                .hasMessageContaining("阻塞机器人: RB_A、RB_B");
+    }
+
+    // 门禁收敛（2026-12-19）：机器人阻塞时排队任务保留（不触发批量取消）；
+    // 机器人放行后先批量取消排队任务、再放行激活（ discarder 收到目标地图名与版本）
+    @Test
+    void queuedDiscard_runsOnlyAfterRobotGatePasses() {
+        manager.activateFromJson(json("v1", 1), null, null);
+        InMemoryTrafficRegistry traffic = new InMemoryTrafficRegistry();
+        manager.setActivationBlockers(traffic::blockingOccupationRobots);
+        java.util.List<String> discardCalls = new java.util.ArrayList<>();
+        manager.setQueuedTaskDiscarder((mapName, version) -> {
+            discardCalls.add(mapName + ":" + version);
+            return java.util.List.of();
+        });
+        traffic.tryAcquire("R1", java.util.List.of("seg"), java.util.Set.of(), java.time.Duration.ofMinutes(1));
+        assertThatThrownBy(() -> manager.activateFromJson(json("v2", 10), null, null))
+                .isInstanceOf(MapActivationConflictException.class);
+        assertThat(discardCalls).isEmpty();
+        traffic.releaseAll("R1");
+        manager.activateFromJson(json("v2", 10), null, null);
+        assertThat(discardCalls).containsExactly("BindingMap:v2");
         assertThat(manager.activeSnapshot().orElseThrow().version()).isEqualTo("v2");
     }
 

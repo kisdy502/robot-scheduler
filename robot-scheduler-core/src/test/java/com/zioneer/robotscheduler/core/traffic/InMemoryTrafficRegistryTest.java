@@ -81,6 +81,36 @@ class InMemoryTrafficRegistryTest {
         assertThat(registry.isAwaitingStop("R2")).isFalse();
     }
 
+    // 场景：管理员强制降级（force-release-robot 通路统一）——不等超时立即解除挂起；
+    // 预期：冻结预约释放、驻留保留为障碍、无挂起幂等 false
+    @Test
+    void forceReleaseStopHold_releasesFrozenLeasesImmediately_andKeepsDwell() {
+        InMemoryTrafficRegistry registry = new InMemoryTrafficRegistry();
+        registry.tryAcquire("R1", List.of("frozen-seg"), Set.of("WP1"), Duration.ofMinutes(1));
+        registry.updateDwell("R1", "DW", null);
+        registry.retainUntilStopped("R1", "robot offline");
+        assertThat(registry.forceReleaseStopHold("R1", "紧急征用")).isTrue();
+        assertThat(registry.isAwaitingStop("R1")).isFalse();
+        // 冻结预约已释放可复用；驻留障碍保留
+        assertThat(registry.tryAcquire("R2", List.of("frozen-seg"), Set.of("WP1"), Duration.ofMinutes(1))).isTrue();
+        assertThat(registry.occupiedWaypoints()).contains("DW");
+        assertThat(registry.forceReleaseStopHold("R1", "重复")).isFalse();
+    }
+
+    // 场景：切图阻塞机器人明细——租约/停止确认挂起算阻塞，纯驻留不算（与门禁同判据）
+    @Test
+    void blockingOccupationRobots_listsLeaseAndStopHoldOnly() {
+        InMemoryTrafficRegistry registry = new InMemoryTrafficRegistry();
+        registry.tryAcquire("RB_LEASE", List.of("seg-1"), Set.of(), Duration.ofMinutes(1));
+        registry.retainUntilStopped("RB_HOLD", "pending stop");
+        registry.updateDwell("RB_DWELL", "DW", null);
+        assertThat(registry.blockingOccupationRobots()).containsExactly("RB_HOLD", "RB_LEASE");
+        assertThat(registry.hasBlockingOccupations()).isTrue();
+        registry.forceReleaseStopHold("RB_HOLD", "cleanup");
+        registry.releaseAll("RB_LEASE");
+        assertThat(registry.blockingOccupationRobots()).isEmpty();
+    }
+
     // 场景：到达释放+驻留的原子性（幽灵窗口回归）；预期：调用返回瞬间其他机器人拿不到该点租约
     @Test
     void releaseAllAndDwell_blocksOthersImmediately_noGhostWindow() {

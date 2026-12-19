@@ -404,6 +404,35 @@ public class TaskExecutionEngine {
         return true;
     }
 
+    /**
+     * 地图切换批量取消排队任务（切图门禁收敛：只有移动中机器人挡切图）。
+     * 仅取消仍处 QUEUED 相位的任务——未获得路线租约、未下发任何运动指令，机器人 0 损失；
+     * 执行中任务不受影响（切图排空等待其自然完成）。
+     *
+     * <p>可在 MapManager 激活临界区内调用：准入绑定（bindTask）与激活同监视器串行，
+     * 遍历期间不会有新任务准入；QUEUED→RUNNING 转移由 {@link KernelTaskState#cancelFromQueue}
+     * 原子裁决，输给转移的任务视为执行中，交给门禁/排空处理。</p>
+     *
+     * @param reason 终态 message（如"地图已切换到 xxx，旧地图排队任务取消"）
+     * @return 被取消的任务 ID 列表（审计）
+     */
+    public List<String> cancelQueuedTasksForMapSwitch(String reason) {
+        List<String> canceled = new java.util.ArrayList<>();
+        for (var entry : taskStates.entrySet()) {
+            KernelTaskState state = entry.getValue();
+            if (state.phase() != ExecutionPhase.QUEUED) continue;
+            pendingAssignments.remove(entry.getKey());
+            if (!state.cancelFromQueue()) continue;
+            retireTask(entry.getKey());
+            publishRaw(entry.getKey(), null, state.robotCode(), state.goal(), "canceled", null, reason);
+            canceled.add(entry.getKey());
+        }
+        if (!canceled.isEmpty()) {
+            log.info("地图切换排队任务批量取消（{} 个）: {}", canceled.size(), reason);
+        }
+        return canceled;
+    }
+
     /** 普通常见异常的统一收口：冻结预约、停止旧命令并禁派，后续由状态帧接管。 */
     private void retainAndStop(String robotCode, String reason) {
         boolean first;

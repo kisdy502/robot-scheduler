@@ -268,6 +268,17 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
         return degraded;
     }
 
+    /** 管理员强制降级：不等超时，立即解除指定机器人的停止确认挂起（force-release-robot 逃生门）。 */
+    @Override
+    public synchronized boolean forceReleaseStopHold(String robotCode, String reason) {
+        if (robotCode == null || stopHoldsAt.remove(robotCode) == null) return false;
+        stopAcceptedByRobot.remove(robotCode);
+        doReleaseAll(robotCode);
+        audit(robotCode, "STOP_HOLD_DEGRADED", List.of(),
+                "管理员强制降级: " + reason + "，释放冻结预约，保留驻留障碍");
+        return true;
+    }
+
     /** 降级基线（启动时刻）：重启恢复的挂起（heldAt=0）从此时刻起算超时。 */
     private volatile long degradeBaselineMillis = System.currentTimeMillis();
 
@@ -453,6 +464,16 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
     @Override
     public synchronized boolean hasBlockingOccupations() {
         return !occupationByRobot.isEmpty() || !stopHoldsAt.isEmpty();
+    }
+
+    @Override
+    public synchronized List<String> blockingOccupationRobots() {
+        java.util.TreeSet<String> robots = new java.util.TreeSet<>();
+        occupationByRobot.forEach((robot, res) -> {
+            if (!res.segmentIds().isEmpty() || !res.waypointIds().isEmpty()) robots.add(robot);
+        });
+        robots.addAll(stopHoldsAt.keySet());
+        return List.copyOf(robots);
     }
 
     @Override

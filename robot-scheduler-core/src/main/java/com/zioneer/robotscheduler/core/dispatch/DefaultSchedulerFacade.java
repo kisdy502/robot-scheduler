@@ -41,6 +41,7 @@ import com.zioneer.robotscheduler.core.task.TaskGoal;
 import com.zioneer.robotscheduler.core.task.TaskStateEvent;
 import com.zioneer.robotscheduler.core.task.TaskStateMirror;
 import com.zioneer.robotscheduler.core.task.TaskExecutionEngine;
+import com.zioneer.robotscheduler.core.traffic.TrafficRegistry;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.event.EventListener;
@@ -78,6 +79,7 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     private final MapManager mapManager;
     private final TaskExecutionEngine executionEngine;
     private final RobotAvailabilityService availability;
+    private final TrafficRegistry trafficRegistry;
 
     @Override
     public ExternalOperationData startExternalOperation(String owner, String robot, String operation) {
@@ -132,29 +134,37 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
     }
 
     /**
-     * 强制释放（运维逃生门）：有活动调度任务时 409 并附任务清单（先 stop 再来）；无任务直接放。
+     * 强制释放（运维逃生门，资源清空通路统一）：有活动调度任务时 409（先 stop 再来）；
+     * 否则使用权与停止确认挂起一并强制清空——挂起（失联/残留等不到静止确认帧）
+     * 光等超时降级最长 10 分钟，管理员逃生门一次清两样，清空后不再挡切图门禁。
      */
     @Override
     public ForceReleaseData forceReleaseRobot(String robotCode, String reason) {
         if (robotCode == null || robotCode.isBlank()) throw SchedulerHttpException.badRequest("robot_code is required");
+        String owner;
+        boolean usageReleased;
         synchronized (assignmentRegistry) {
-            String owner = assignmentRegistry.ownerOf(robotCode);
-            ForceReleaseData data = new ForceReleaseData();
-            data.setRobotCode(robotCode);
-            if (owner == null) {
-                data.setReleased(false);
-                data.setMessage("机器人无使用权占用（无需释放）");
-                return data;
-            }
-            if (!assignmentRegistry.forceRelease(robotCode, reason)) {
+            owner = assignmentRegistry.ownerOf(robotCode);
+            if (owner != null && !assignmentRegistry.forceRelease(robotCode, reason)) {
                 throw SchedulerHttpException.conflict(
                         "机器人存在未终态调度任务，请先 stop-task 后再强制释放: owner=" + owner);
             }
-            data.setReleased(true);
+            usageReleased = owner != null;
+        }
+        // 停止确认挂起是另一套资源（TrafficRegistry 自带锁，不嵌使用权锁避免锁序风险）
+        boolean stopHoldReleased = trafficRegistry.forceReleaseStopHold(robotCode, reason);
+        ForceReleaseData data = new ForceReleaseData();
+        data.setRobotCode(robotCode);
+        data.setReleased(usageReleased);
+        data.setStopHoldReleased(stopHoldReleased);
+        if (usageReleased) {
             data.setTaskflowId(owner);
             data.setReason(reason);
-            return data;
         }
+        if (!usageReleased && !stopHoldReleased) {
+            data.setMessage("机器人无使用权占用且无停止确认挂起（无需释放）");
+        }
+        return data;
     }
 
     private ExternalOperationData operationData(TaskAssignmentRegistry.OperationUse operation) {

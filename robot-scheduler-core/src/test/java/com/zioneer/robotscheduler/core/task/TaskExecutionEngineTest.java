@@ -371,6 +371,47 @@ class TaskExecutionEngineTest {
         assertThat(mapManager.activeSnapshot().orElseThrow().version()).isEqualTo("v2");
     }
 
+    // 门禁收敛（2026-12-19）：切图激活瞬间排队任务被批量取消，终态 canceled 且携带切图原因（上层可查）；
+    // 无执行中任务时激活放行——排队不再是切图阻力（机器人 0 损失）
+    @Test
+    void mapSwitchActivation_discardsQueuedTasksWithReason() {
+        mapManager.setQueuedTaskDiscarder((mapName, version) ->
+                engine.cancelQueuedTasksForMapSwitch(
+                        "地图已切换到 " + mapName + " " + version + "，旧地图排队任务取消"));
+        String queued = engine.submitForAutoAssign(record("queued-switch", "go_to_place", null),
+                new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()), null, null);
+
+        mapManager.activateFromJson(SIMPLE_MAP.replace("v1", "v2"), null, null);
+
+        assertThat(mapManager.activeSnapshot().orElseThrow().version()).isEqualTo("v2");
+        verify(publisher).publishEvent(argThat((Object event) -> event instanceof TaskStateEvent state
+                && queued.equals(state.taskId()) && "canceled".equals(state.status())
+                && String.valueOf(state.message()).contains("地图已切换到 EngineTestMap v2")
+                && String.valueOf(state.message()).contains("旧地图排队任务取消")));
+    }
+
+    // 批量取消只动 QUEUED 相位（cancelFromQueue 原子裁决）：执行中任务原样继续走到完成
+    @Test
+    void cancelQueuedTasksForMapSwitch_skipsExecutingAndCancelsQueued() {
+        robotReady("R001", 0, 0);
+        String running = engine.submit(record("keep-running", "go_to_place", "R001"), "R001",
+                new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()));
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() ->
+                verify(gateway).navigate(argThat(c -> "R001".equals(c.robotCode()))));
+        String queued = engine.submitForAutoAssign(record("queued-drop", "go_to_place", null),
+                new TaskGoal("go_to_place", null, "WP_B", null, null, Map.of()), null, null);
+
+        List<String> canceled = engine.cancelQueuedTasksForMapSwitch("地图已切换到 M v2，旧地图排队任务取消");
+
+        assertThat(canceled).containsExactly(queued);
+        verify(publisher).publishEvent(argThat((Object event) -> event instanceof TaskStateEvent state
+                && queued.equals(state.taskId()) && "canceled".equals(state.status())));
+        completeNavigationAt("R001", lastNavigateCmdId(), 6, 0);
+        await().atMost(5, TimeUnit.SECONDS).untilAsserted(() -> verify(publisher, atLeastOnce()).publishEvent(
+                argThat((Object event) -> event instanceof TaskStateEvent state
+                        && running.equals(state.taskId()) && "completed".equals(state.status()))));
+    }
+
     // 终态事件已发布但执行线程未退出：地图绑定仍保持（激活被拒）；线程退出后新版本才能激活
     @Test
     void completedEvent_doesNotReleaseMapUntilExecutionThreadExits() throws Exception {

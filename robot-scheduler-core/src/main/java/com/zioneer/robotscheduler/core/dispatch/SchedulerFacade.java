@@ -64,7 +64,8 @@ public interface SchedulerFacade {
     /** POST /scheduler/robot-use/heartbeat：使用权心跳（租约续期，长外部作业期间上层必调）。 */
     HeartbeatData ownershipHeartbeat(String taskflowId);
 
-    /** POST /scheduler/force-release-robot：强制释放（运维逃生门，有活动任务 409）。 */
+    /** POST /scheduler/force-release-robot：强制释放（运维逃生门，有活动任务 409）；
+     *  使用权与停止确认挂起两套资源一并强制清空，清空后不再挡切图门禁。 */
     ForceReleaseData forceReleaseRobot(String robotCode, String reason);
 
     /** POST /scheduler/assign-charger：分配充电桩。 */

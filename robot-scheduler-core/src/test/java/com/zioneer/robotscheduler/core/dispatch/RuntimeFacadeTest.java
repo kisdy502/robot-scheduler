@@ -67,7 +67,7 @@ class RuntimeFacadeTest {
         facade = new DefaultSchedulerFacade(new InMemoryTaskRecordRepository(), new InMemoryChargerPool(),
                 taskStateMirror, fleetStateMirror, assignmentRegistry,
                 new SchedulerEventBus(publisher), mapManager, executionEngine, new RobotAvailabilityService(
-                        assignmentRegistry, new InMemoryTrafficRegistry()));
+                        assignmentRegistry, new InMemoryTrafficRegistry()), new InMemoryTrafficRegistry());
     }
 
     // ==================== runtime snapshot（旧 950/1021/1049/1074/1088） ====================

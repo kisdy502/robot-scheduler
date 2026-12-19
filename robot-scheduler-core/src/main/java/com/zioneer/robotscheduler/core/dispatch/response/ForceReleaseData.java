@@ -14,6 +14,8 @@ public class ForceReleaseData {
 
     private String robotCode;
     private boolean released;
+    /** 停止确认挂起是否被一并强制解除（解除后不再挡切图门禁）。 */
+    private boolean stopHoldReleased;
     /** 无占用分支（released=false）才有。 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String message;

@@ -47,7 +47,7 @@ class FleetRuntimeRecoveryTest {
         var maps = RecoveryTestMaps.archived("v1", 30);
         var owners = new TaskAssignmentRegistry(store, maps);
         var traffic = new PersistentTrafficRegistry(store, maps);
-        maps.setActivationBlocked(() -> owners.hasExternalOperations() || !traffic.occupationSnapshot().isEmpty());
+        maps.setActivationBlockers(traffic::blockingOccupationRobots);
         assertThat(maps.loadFromArchive()).isTrue();
         var fleet = new FleetStateMirror();
         var gateway = mock(RobotGateway.class);

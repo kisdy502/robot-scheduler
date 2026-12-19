@@ -5,7 +5,6 @@ import com.zioneer.robotscheduler.api.config.MapExceptionHandler;
 import com.zioneer.robotscheduler.api.config.MapStorageProperties;
 import com.zioneer.robotscheduler.api.controller.MapController;
 import com.zioneer.robotscheduler.api.service.MapSwitchService;
-import com.zioneer.robotscheduler.core.fleet.TaskAssignmentRegistry;
 import com.zioneer.robotscheduler.core.traffic.InMemoryTrafficRegistry;
 import com.zioneer.robotscheduler.common.core.error.ErrorCode;
 import com.zioneer.robotscheduler.core.map.LocalMapAttachmentStore;
@@ -162,9 +161,7 @@ class MapApiContractTest {
     }
 
     private static MapSwitchService switchService(com.zioneer.robotscheduler.core.map.MapManager manager) {
-        return new MapSwitchService(manager, testStore(),
-                new TaskAssignmentRegistry(new com.zioneer.robotscheduler.core.repository.InMemoryRobotRuntimeRepository(), null),
-                new InMemoryTrafficRegistry());
+        return new MapSwitchService(manager, testStore(), new InMemoryTrafficRegistry());
     }
 
     private static LocalMapAttachmentStore testStore(java.nio.file.Path dir) {

@@ -11,7 +11,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Optional;
-import java.util.function.BooleanSupplier;
 
 /** 地图生命周期与任务绑定入口；任务接纳和激活在同一监视器内串行决策。 */
 @Slf4j
@@ -25,7 +24,9 @@ public class MapManager {
     private long generation;
     private Runnable onActivated;
     private Runnable staleRecoveryCleanup;
-    private BooleanSupplier activationBlocked = () -> false;
+    private java.util.function.Supplier<java.util.List<String>> activationBlockers = java.util.List::of;
+    /** 切图前排队任务批量终止回调：(mapName, version) → 被取消任务清单；仅替换已激活地图时调用。 */
+    private java.util.function.BiFunction<String, String, java.util.List<String>> queuedTaskDiscarder;
     private String recoveryMapName;
     private String recoveryMapVersion;
 
@@ -65,9 +66,16 @@ public class MapManager {
         this.staleRecoveryCleanup = staleRecoveryCleanup;
     }
 
-    /** 由装配层补充任务占用检查（外部作业/路线预约/停止确认）；静止驻留不算阻塞，激活时统一清理。 */
-    public synchronized void setActivationBlocked(BooleanSupplier activationBlocked) {
-        this.activationBlocked = java.util.Objects.requireNonNull(activationBlocked);
+    /** 由装配层补充切图阻塞机器人清单（路线预约/停止确认；驻留不算）；空列表=无阻塞，激活时统一清理。 */
+    public synchronized void setActivationBlockers(
+            java.util.function.Supplier<java.util.List<String>> activationBlockers) {
+        this.activationBlockers = java.util.Objects.requireNonNull(activationBlockers);
+    }
+
+    /** 由装配层注入排队任务批量终止（引擎 cancelQueuedTasksForMapSwitch）；替换已激活地图时在门禁前调用。 */
+    public synchronized void setQueuedTaskDiscarder(
+            java.util.function.BiFunction<String, String, java.util.List<String>> queuedTaskDiscarder) {
+        this.queuedTaskDiscarder = java.util.Objects.requireNonNull(queuedTaskDiscarder);
     }
 
     /** 接纳任务时立即绑定，包含排队和自动分配等待阶段。无地图时也阻止中途加载地图。 */
@@ -149,6 +157,14 @@ public class MapManager {
         }
     }
 
+    /** 409 文案带阻塞机器人明细（外部作业/任务租约/停止确认挂起），超 20 台截断计数。 */
+    private static String blockersMessage(java.util.List<String> blockers) {
+        String detail = blockers.size() <= 20 ? String.join("、", blockers)
+                : String.join("、", blockers.subList(0, 20)) + " 等共 " + blockers.size() + " 台";
+        return "仍有任务执行或交通占用（停止确认中），阻塞机器人: " + detail
+                + "；请等待任务结束、机器人静止后再切换";
+    }
+
     private MapArchive archive(MapMetadata metadata, String json, String pgmPath, String yamlPath) {
         MapArchive archive = new MapArchive();
         archive.setMapName(metadata.getMapName());
@@ -164,10 +180,27 @@ public class MapManager {
         if (!STATUS_PUBLISHED.equals(metadata.getVersionInfo().getStatus())) {
             throw new MapMetadataException("只有 published 状态的地图版本才能激活");
         }
+        boolean initialLoad = activeSnapshot == null && !persist && recoveryMapName != null;
+        if (!initialLoad) {
+            // 门禁收敛（2026-12-19）：只有移动中机器人挡切图。机器人门禁先行——
+            // 被挡时排队任务原样保留；通过后立刻批量终止排队任务（未获租约、未下发运动，机器人 0 损失）。
+            // 激活与准入（bindTask）同监视器串行：不会误杀门禁检查期间新准入的任务。
+            java.util.List<String> blockers = activationBlockers.get();
+            if (!blockers.isEmpty()) {
+                throw new MapActivationConflictException(blockersMessage(blockers));
+            }
+            if (queuedTaskDiscarder != null) {
+                java.util.List<String> discarded = queuedTaskDiscarder.apply(
+                        metadata.getMapName(), metadata.getVersionInfo().getVersion());
+                if (!discarded.isEmpty()) {
+                    log.info("地图切换 {}:{}：旧图排队任务批量取消 {} 个",
+                            metadata.getMapName(), metadata.getVersionInfo().getVersion(), discarded.size());
+                }
+            }
+        }
         if (activeBindings > 0) {
             throw new MapActivationConflictException("地图仍有 " + activeBindings + " 个使用绑定，请等待任务退出后再切换");
         }
-        boolean initialLoad = activeSnapshot == null && !persist && recoveryMapName != null;
         if (initialLoad && recoveryMapName != null && (!recoveryMapName.equals(metadata.getMapName())
                 || !recoveryMapVersion.equals(metadata.getVersionInfo().getVersion()))) {
             // 旧图资源 ID 在新图无意义：丢弃旧占用（含落库清理）而不是拒绝启动——
@@ -180,9 +213,6 @@ public class MapManager {
             }
             recoveryMapName = null;
             recoveryMapVersion = null;
-        }
-        if (!initialLoad && activationBlocked.getAsBoolean()) {
-            throw new MapActivationConflictException("仍有任务执行或交通占用（停止确认中），请等待任务结束、机器人静止后再切换");
         }
         // 构图失败时旧快照、存档均不变；门禁通过后才执行清理与存档。
         NavigationGraph graph = NavigationGraph.from(metadata);

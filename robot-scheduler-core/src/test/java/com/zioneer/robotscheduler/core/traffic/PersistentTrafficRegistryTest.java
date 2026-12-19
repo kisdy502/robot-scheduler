@@ -51,6 +51,27 @@ class PersistentTrafficRegistryTest {
         assertThat(new PersistentTrafficRegistry(store, RecoveryTestMaps.loaded()).dwellOwner("H0")).isEqualTo("R1");
     }
 
+    // 管理员强制降级（force-release-robot 通路统一）：挂起与冻结预约立即清空且落盘——
+    // 重启后不复活挂起与租约（与超时降级同一落盘纪律）；无挂起返回 false 不写盘。
+    @Test
+    void forceReleaseStopHoldClearsAndPersistsAcrossRestart() {
+        var store = new InMemoryRobotRuntimeRepository();
+        var traffic = new PersistentTrafficRegistry(store, RecoveryTestMaps.loaded());
+        traffic.tryAcquire("R1", List.of("P0#H0-W0"), Set.of("H0", "W0"), Duration.ofMinutes(1));
+        traffic.retainUntilStopped("R1", "lost");
+        assertThat(traffic.isAwaitingStop("R1")).isTrue();
+
+        assertThat(traffic.forceReleaseStopHold("R1", "紧急征用")).isTrue();
+        assertThat(traffic.isAwaitingStop("R1")).isFalse();
+        assertThat(traffic.tryAcquire("R2", List.of("P0#H0-W0"), Set.of("H0", "W0"), Duration.ofMinutes(1))).isTrue();
+
+        var restarted = new PersistentTrafficRegistry(store, RecoveryTestMaps.loaded());
+        assertThat(restarted.isAwaitingStop("R1")).isFalse();
+        assertThat(restarted.tryAcquire("R3", List.of("P1#W0-X"), Set.of(), Duration.ofMinutes(1))).isTrue();
+        // 无挂起幂等 false（不产生写盘副作用）
+        assertThat(traffic.forceReleaseStopHold("R1", "重复")).isFalse();
+    }
+
     // 只有物理驻留的机器人重启后仍挡住点位，不因没有运行任务而清空或主动停止外部作业。
     @Test
     void dwellSurvivesRestartWithoutCreatingNavigationStop() {
@@ -71,7 +92,8 @@ class PersistentTrafficRegistryTest {
         new PersistentTrafficRegistry(store, RecoveryTestMaps.loaded()).updateDwell("R1", "W0", null);
         var same = RecoveryTestMaps.archived("v1", 1);
         var recovered = new PersistentTrafficRegistry(store, same);
-        same.setActivationBlocked(() -> !recovered.occupationSnapshot().isEmpty());
+        same.setActivationBlockers(() -> recovered.occupationSnapshot().isEmpty()
+                ? java.util.List.of() : java.util.List.copyOf(recovered.occupationSnapshot().keySet()));
         assertThat(same.loadFromArchive()).isTrue();
         assertThat(recovered.dwellOwner("W0")).isEqualTo("R1");
 

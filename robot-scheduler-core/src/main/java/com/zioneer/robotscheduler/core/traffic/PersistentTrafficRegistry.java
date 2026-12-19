@@ -149,6 +149,23 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
         }
         return degraded;
     }
+
+    @Override
+    public synchronized boolean forceReleaseStopHold(String robot, String reason) {
+        boolean released = delegate.forceReleaseStopHold(robot, reason);
+        if (!released) return false;
+        // 与超时降级同通路落盘：清空行，重启不复活冻结预约（0.5.0 触发④教训）
+        var map = maps.activeSnapshot().orElse(null);
+        try {
+            repository.saveTraffic(new TrafficSnapshot(robot, Set.of(), Set.of(),
+                    null, null, false, false, 0,
+                    map == null ? null : map.mapName(), map == null ? null : map.version()));
+        } catch (RuntimeException failure) {
+            log.warn("停止确认强制降级落库失败（重启后将重新降级）: robot_code={} error={}",
+                    robot, failure.getMessage());
+        }
+        return true;
+    }
     @Override
     public synchronized boolean isAwaitingStop(String robot) { return delegate.isAwaitingStop(robot); }
     @Override

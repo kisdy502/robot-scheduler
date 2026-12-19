@@ -71,6 +71,7 @@ class DefaultSchedulerFacadeTest {
     private TaskStateMirror taskStateMirror;
     private FleetStateMirror fleetStateMirror;
     private TaskAssignmentRegistry assignmentRegistry;
+    private InMemoryTrafficRegistry trafficRegistry;
     private DefaultSchedulerFacade facade;
 
     // 网络重试复用同一业务任务 ID 时返回原请求，不能再次提交机器人移动。
@@ -188,12 +189,57 @@ class DefaultSchedulerFacadeTest {
         taskStateMirror = new TaskStateMirror();
         fleetStateMirror = new FleetStateMirror();
         assignmentRegistry = new TaskAssignmentRegistry();
+        trafficRegistry = new InMemoryTrafficRegistry();
         MapManager mapManager = new MapManager(new MapMetadataParser(), mapArchiveRepository);
         mapManager.activateFromJson(TYPE_MAP, null, null);
         facade = new DefaultSchedulerFacade(repository, chargerPool, taskStateMirror,
                 fleetStateMirror, assignmentRegistry, new SchedulerEventBus(publisher), mapManager,
                 executionEngine, new RobotAvailabilityService(
-                        assignmentRegistry, new InMemoryTrafficRegistry()));
+                        assignmentRegistry, trafficRegistry), trafficRegistry);
+    }
+
+    // ==================== force-release-robot（资源清空通路统一：使用权 + 停止确认挂起） ====================
+
+    // 场景：机器人既有使用权占用又有失联挂起的停止确认；预期：一次强制释放两样，
+    // stop_hold_released=true，挂起解除后不再挡切图门禁（hasBlockingOccupations=false）
+    @Test
+    void forceReleaseReleasesStopHoldTogetherWithOwnership() {
+        assignmentRegistry.assign("tf-1", "R001");
+        trafficRegistry.tryAcquire("R001", List.of("P1#A-B"), java.util.Set.of("W1"),
+                java.time.Duration.ofMinutes(1));
+        trafficRegistry.retainUntilStopped("R001", "失联挂起");
+        assertThat(trafficRegistry.hasBlockingOccupations()).isTrue();
+
+        Map<String, Object> data = asMap(facade.forceReleaseRobot("R001", "紧急征用"));
+
+        assertThat(data.get("released")).isEqualTo(true);
+        assertThat(data.get("stop_hold_released")).isEqualTo(true);
+        assertThat(assignmentRegistry.ownerOf("R001")).isNull();
+        assertThat(trafficRegistry.isAwaitingStop("R001")).isFalse();
+        assertThat(trafficRegistry.hasBlockingOccupations()).isFalse();
+    }
+
+    // 场景：无使用权占用也无停止确认挂起；预期：双 false + 提示无需释放
+    @Test
+    void forceReleaseWithoutAnyHold_reportsNothingToRelease() {
+        Map<String, Object> data = asMap(facade.forceReleaseRobot("R001", "误操作"));
+
+        assertThat(data.get("released")).isEqualTo(false);
+        assertThat(data.get("stop_hold_released")).isEqualTo(false);
+        assertThat((String) data.get("message")).contains("无需释放");
+    }
+
+    // 场景：仅停止确认挂起、无使用权占用（任务已终态但挂起残留）；预期：只解挂起即返回
+    @Test
+    void forceReleaseWithOnlyStopHold_releasesHoldWithoutOwnership() {
+        trafficRegistry.retainUntilStopped("R001", "重启残留挂起");
+
+        Map<String, Object> data = asMap(facade.forceReleaseRobot("R001", "清理残留"));
+
+        assertThat(data.get("released")).isEqualTo(false);
+        assertThat(data.get("stop_hold_released")).isEqualTo(true);
+        assertThat(trafficRegistry.isAwaitingStop("R001")).isFalse();
+        assertThat(data).doesNotContainKey("message");
     }
 
     // ==================== assign-task / release-robot（旧 2084/2093/1304/2102） ====================
@@ -206,7 +252,7 @@ class DefaultSchedulerFacadeTest {
         DefaultSchedulerFacade bareFacade = new DefaultSchedulerFacade(repository, chargerPool, taskStateMirror,
                 fleetStateMirror, assignmentRegistry, new SchedulerEventBus(publisher), emptyMap,
                 executionEngine, new RobotAvailabilityService(
-                        assignmentRegistry, new InMemoryTrafficRegistry()));
+                        assignmentRegistry, new InMemoryTrafficRegistry()), new InMemoryTrafficRegistry());
         org.assertj.core.api.Assertions.assertThatThrownBy(() ->
                         bareFacade.gotoPlace(new GotoPlaceCommand("2001", null, "R001", "WP_A",
                                 null, null, null, null, null)))
@@ -795,7 +841,7 @@ class DefaultSchedulerFacadeTest {
         DefaultSchedulerFacade bareFacade = new DefaultSchedulerFacade(repository, chargerPool, taskStateMirror,
                 fleetStateMirror, assignmentRegistry, new SchedulerEventBus(publisher), emptyManager,
                 executionEngine, new RobotAvailabilityService(
-                        assignmentRegistry, new InMemoryTrafficRegistry()));
+                        assignmentRegistry, new InMemoryTrafficRegistry()), new InMemoryTrafficRegistry());
         Map<String, Object> data = asMap(bareFacade.sceneResourceStatus());
 
         assertThat(data).containsEntry("configured", false);

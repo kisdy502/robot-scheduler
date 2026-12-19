@@ -1,6 +1,5 @@
 package com.zioneer.robotscheduler.api.service;
 
-import com.zioneer.robotscheduler.core.fleet.TaskAssignmentRegistry;
 import com.zioneer.robotscheduler.core.map.MapAttachmentStore;
 import com.zioneer.robotscheduler.core.map.MapManager;
 import com.zioneer.robotscheduler.core.map.MapMetadata;
@@ -34,7 +33,6 @@ public class MapSwitchService {
 
     private final MapManager mapManager;
     private final MapAttachmentStore attachmentStore;
-    private final TaskAssignmentRegistry assignmentRegistry;
     private final TrafficRegistry trafficRegistry;
         /** 排空超时（秒）：@Value 注入可覆盖；new 出来的实例（测试/嵌入）用默认 300。 */
     @Value("${robot.scheduler.map.switch-drain-timeout-seconds:300}")
@@ -84,12 +82,12 @@ public class MapSwitchService {
         }
     }
 
-    /** 排空：周期检查门禁，超时前主动降级失联 stopHolds（60s 阈值加速收口）。 */
+    /** 排空：周期检查门禁（仅移动中机器人=交通占用），超时前主动降级失联 stopHolds（60s 阈值加速收口）。
+     *  外部作业不阻塞排空（2026-12-19 门禁收敛）；排队任务已在激活门禁前被批量取消。 */
     private boolean drain(String switchId) {
         long deadline = System.currentTimeMillis() + drainTimeoutSeconds * 1000;
         while (System.currentTimeMillis() < deadline) {
-            if (!assignmentRegistry.hasExternalOperations()
-                    && !trafficRegistry.hasBlockingOccupations()) {
+            if (!trafficRegistry.hasBlockingOccupations()) {
                 return true;
             }
             trafficRegistry.degradeStaleStopHolds(60_000);
@@ -101,7 +99,8 @@ public class MapSwitchService {
                 return false;
             }
         }
-        List<String> blockers = trafficRegistry.occupationSnapshot().keySet().stream().sorted().toList();
+        // 阻塞明细与门禁同判据（任务租约/停止确认），驻留不算——occupationSnapshot 含驻留会虚报
+        List<String> blockers = trafficRegistry.blockingOccupationRobots();
         update(switchId, Phase.FAILED, String.format("排空超时（%ds），仍有 %d 台占用未收口",
                 drainTimeoutSeconds, blockers.size()), blockers);
         return false;
