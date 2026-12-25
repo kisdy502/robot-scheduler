@@ -328,7 +328,9 @@ function Run-Lane([string]$Robot) {
         # 作业类型：纯移动（交管模型对比压测不带 qc——start-activity 属业务动作链路，
         # 与交管容量无关且引入 RMS 网关时延噪声；qc 链路另行测试）
         $dice = Get-Random -Maximum 10
-        $type = "move"
+        # 5:5 混合质检/移动：质检链路带 RMS start-activity（作业动作占用 RMS 网关，贴合真实业务负载）；
+        # 质检完成后 action 段二段移动让位（就近归巢）——作业完原地驻留会把作业点塞死（全场卡死根因）
+        if ($dice -lt 5) { $type = "quality_inspection" } else { $type = "move" }
         $wp = $null
         # 移动目标排除充电位（占桩干扰回充链路）；排除其他机器人当前驻留位置附近（0.5m 内）的目标
         # （3 车 20 点小图上撞驻留目标概率 ~15%，快速失败会刷屏统计——那是目标
