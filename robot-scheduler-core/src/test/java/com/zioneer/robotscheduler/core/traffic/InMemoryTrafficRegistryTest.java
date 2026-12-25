@@ -97,6 +97,23 @@ class InMemoryTrafficRegistryTest {
         assertThat(registry.forceReleaseStopHold("R1", "重复")).isFalse();
     }
 
+    // 场景：幽灵占用强制清空（force-release-robot 第三层，仅限离线机器人，门面负责在线判定）；
+    // 预期：占用+驻留一并移除、审计 FORCE_RELEASE_TRAFFIC、无持有幂等 false
+    @Test
+    void forceReleaseTraffic_clearsOccupationAndDwell_andAudits() {
+        InMemoryTrafficRegistry registry = new InMemoryTrafficRegistry();
+        RecordingSink sink = new RecordingSink();
+        registry.setEventSink(sink);
+        registry.tryAcquire("R1", List.of("ghost-seg"), Set.of("GW"), Duration.ofMinutes(1));
+        registry.updateDwell("R1", "DW", null);
+        assertThat(registry.forceReleaseTraffic("R1", "清理断电幽灵")).isTrue();
+        assertThat(registry.occupiedSegments()).doesNotContain("ghost-seg");
+        assertThat(registry.occupiedWaypoints()).doesNotContain("GW", "DW");
+        assertThat(registry.dwellOwner("DW")).isNull();
+        assertThat(sink.actions).contains("FORCE_RELEASE_TRAFFIC");
+        assertThat(registry.forceReleaseTraffic("R1", "再次清理")).isFalse();
+    }
+
     // 场景：切图阻塞机器人明细——租约/停止确认挂起算阻塞，纯驻留不算（与门禁同判据）
     @Test
     void blockingOccupationRobots_listsLeaseAndStopHoldOnly() {

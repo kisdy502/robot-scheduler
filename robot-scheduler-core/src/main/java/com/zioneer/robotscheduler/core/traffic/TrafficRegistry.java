@@ -108,6 +108,16 @@ public interface TrafficRegistry {
     }
 
     /**
+     * 管理员强制清空机器人全部交通持有（force-release-robot 第三层）：路段/路点占用与
+     * 驻留障碍（dwell）一并清除——专用于断电重启恢复出的幽灵占用（机器人已下线，
+     * 驻留等不到状态帧更新，物理驻留语义已失效）。在线机器人不得调用（其驻留是真实
+     * 物理资源，误清会让在途任务失去占用约束）。无任何持有返回 false。
+     */
+    default boolean forceReleaseTraffic(String robotCode, String reason) {
+        return false;
+    }
+
+    /**
      * 清理可释放的路线预约；不强制解除停止确认保留或物理驻留。
      */
     default void clearAll() {

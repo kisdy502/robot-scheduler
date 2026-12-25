@@ -135,8 +135,9 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
 
     /**
      * 强制释放（运维逃生门，资源清空通路统一）：有活动调度任务时 409（先 stop 再来）；
-     * 否则使用权与停止确认挂起一并强制清空——挂起（失联/残留等不到静止确认帧）
-     * 光等超时降级最长 10 分钟，管理员逃生门一次清两样，清空后不再挡切图门禁。
+     * 否则三层资源一并强制清空——①使用权 ②停止确认挂起 ③交通占用/驻留（仅离线机器人，
+     * 断电重启恢复出的幽灵占用驻留永远等不到状态帧更新，物理驻留语义已失效；在线机器人
+     * 的驻留是真实物理资源，误清会让在途任务失去占用约束）。清空后不再挡切图门禁。
      */
     @Override
     public ForceReleaseData forceReleaseRobot(String robotCode, String reason) {
@@ -151,20 +152,30 @@ public class DefaultSchedulerFacade implements SchedulerFacade {
             }
             usageReleased = owner != null;
         }
-        // 停止确认挂起是另一套资源（TrafficRegistry 自带锁，不嵌使用权锁避免锁序风险）
+        // 停止确认挂起/交通占用是另一套资源（TrafficRegistry 自带锁，不嵌使用权锁避免锁序风险）
         boolean stopHoldReleased = trafficRegistry.forceReleaseStopHold(robotCode, reason);
+        boolean trafficReleased = isOffline(robotCode)
+                ? trafficRegistry.forceReleaseTraffic(robotCode, reason) : false;
         ForceReleaseData data = new ForceReleaseData();
         data.setRobotCode(robotCode);
         data.setReleased(usageReleased);
         data.setStopHoldReleased(stopHoldReleased);
+        data.setTrafficReleased(trafficReleased);
         if (usageReleased) {
             data.setTaskflowId(owner);
             data.setReason(reason);
         }
-        if (!usageReleased && !stopHoldReleased) {
-            data.setMessage("机器人无使用权占用且无停止确认挂起（无需释放）");
+        if (!usageReleased && !stopHoldReleased && !trafficReleased) {
+            data.setMessage("机器人无使用权占用、无停止确认挂起、无幽灵交通占用（无需释放）");
         }
         return data;
+    }
+
+    /** 离线判定：镜像无帧（幽灵/从未上线）或帧超过 15s TTL（对齐 LIVE_ROBOT_ONLINE_TTL_MILLIS）。 */
+    private boolean isOffline(String robotCode) {
+        return fleetStateMirror.find(robotCode)
+                .map(snapshot -> !fleetStateMirror.isOnline(snapshot))
+                .orElse(true);
     }
 
     private ExternalOperationData operationData(TaskAssignmentRegistry.OperationUse operation) {

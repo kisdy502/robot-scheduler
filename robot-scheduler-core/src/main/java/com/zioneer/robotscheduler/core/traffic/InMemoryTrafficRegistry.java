@@ -279,6 +279,20 @@ public class InMemoryTrafficRegistry implements TrafficRegistry {
         return true;
     }
 
+    /** 幽灵占用强制清空：占用 + 驻留一并移除（仅限离线机器人，门面负责判定）。 */
+    @Override
+    public synchronized boolean forceReleaseTraffic(String robotCode, String reason) {
+        if (robotCode == null) return false;
+        boolean hadDwell = dwellWaypointByRobot.remove(robotCode) != null
+                | dwellSegmentByRobot.remove(robotCode) != null;
+        boolean hadHolds = occupationByRobot.containsKey(robotCode);
+        doReleaseAll(robotCode);
+        if (!hadDwell && !hadHolds) return false;
+        audit(robotCode, "FORCE_RELEASE_TRAFFIC", List.of(),
+                "管理员强制清空交通占用/驻留(离线机器人): " + reason);
+        return true;
+    }
+
     /** 降级基线（启动时刻）：重启恢复的挂起（heldAt=0）从此时刻起算超时。 */
     private volatile long degradeBaselineMillis = System.currentTimeMillis();
 

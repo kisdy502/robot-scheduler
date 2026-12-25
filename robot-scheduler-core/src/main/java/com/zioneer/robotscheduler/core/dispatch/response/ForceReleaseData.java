@@ -16,6 +16,8 @@ public class ForceReleaseData {
     private boolean released;
     /** 停止确认挂起是否被一并强制解除（解除后不再挡切图门禁）。 */
     private boolean stopHoldReleased;
+    /** 幽灵交通占用/驻留是否被清空（仅离线机器人执行；在线机器人物理驻留不清理恒 false）。 */
+    private boolean trafficReleased;
     /** 无占用分支（released=false）才有。 */
     @JsonInclude(JsonInclude.Include.NON_NULL)
     private String message;

@@ -166,6 +166,24 @@ public class PersistentTrafficRegistry implements TrafficRegistry {
         }
         return true;
     }
+
+    /** 幽灵占用强制清空：与停止确认强制降级同通路落盘——清空行，重启不复活幽灵占用。 */
+    @Override
+    public synchronized boolean forceReleaseTraffic(String robot, String reason) {
+        boolean released = delegate.forceReleaseTraffic(robot, reason);
+        if (!released) return false;
+        var map = maps.activeSnapshot().orElse(null);
+        try {
+            repository.saveTraffic(new TrafficSnapshot(robot, Set.of(), Set.of(),
+                    null, null, false, false, 0,
+                    map == null ? null : map.mapName(), map == null ? null : map.version()));
+        } catch (RuntimeException failure) {
+            log.warn("幽灵占用强制清空落库失败（重启后将需再次清理）: robot_code={} error={}",
+                    robot, failure.getMessage());
+        }
+        return true;
+    }
+
     @Override
     public synchronized boolean isAwaitingStop(String robot) { return delegate.isAwaitingStop(robot); }
     @Override

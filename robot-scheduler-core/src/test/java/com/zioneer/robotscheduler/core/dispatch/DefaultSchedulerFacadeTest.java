@@ -242,6 +242,39 @@ class DefaultSchedulerFacadeTest {
         assertThat(data).doesNotContainKey("message");
     }
 
+    // 场景：断电重启恢复出的幽灵占用（机器人离线，路段/路点/驻留残留）；
+    // 预期：第三层一并清空（traffic_released=true），驻留障碍解除——调度用户经接口自助清幽灵，无需重启
+    @Test
+    void forceReleaseOfflineRobot_clearsGhostTrafficAndDwell() {
+        trafficRegistry.tryAcquire("R001", List.of("SEG1"), java.util.Set.of("W1"),
+                java.time.Duration.ofMinutes(1));
+        trafficRegistry.releaseAllAndDwell("R001", "W9");
+        assertThat(trafficRegistry.occupiedWaypoints()).isNotEmpty();
+        assertThat(trafficRegistry.dwellOwner("W9")).isEqualTo("R001");
+
+        Map<String, Object> data = asMap(facade.forceReleaseRobot("R001", "清理断电幽灵"));
+
+        assertThat(data.get("traffic_released")).isEqualTo(true);
+        assertThat(trafficRegistry.occupiedWaypoints()).isEmpty();
+        assertThat(trafficRegistry.occupiedSegments()).isEmpty();
+        assertThat(trafficRegistry.dwellOwner("W9")).isNull();
+    }
+
+    // 场景：在线机器人的物理驻留（作业完真实停在点位上）；预期：第三层不动
+    // （traffic_released=false、驻留保留）——在线驻留是真实资源，误清会让在途任务失去占用约束
+    @Test
+    void forceReleaseOnlineRobot_keepsPhysicalDwell() {
+        seedRobot("R001", "RG_T", "idle");
+        trafficRegistry.releaseAllAndDwell("R001", "W9");
+        assertThat(trafficRegistry.dwellOwner("W9")).isEqualTo("R001");
+
+        Map<String, Object> data = asMap(facade.forceReleaseRobot("R001", "误操作"));
+
+        assertThat(data.get("traffic_released")).isEqualTo(false);
+        assertThat(trafficRegistry.dwellOwner("W9")).isEqualTo("R001");
+        assertThat((String) data.get("message")).contains("无需释放");
+    }
+
     // ==================== assign-task / release-robot（旧 2084/2093/1304/2102） ====================
 
     // 无图受理防线：地图未加载时 goto-place / dispatch_task 一律 503 fail-fast，
