@@ -84,6 +84,26 @@ RMS 应用日志在该时间窗**无任何报错**（RMS 同学已查看确认�
 - 车队链路降级宽限：全队帧同时停更 + 连续轮询无数据 → 判定为链路故障，暂缓失联扫册（600 秒上限收敛）；
 - RMS 声明离线确认窗：`online_status=offline` 需持续 30 秒才执行资源保留/弃导航，秒级翻转不再触发。
 
+## 五之补、问题 4（2026-12-25 新增）：机器人任务结果转发到 completed_commands 丢失 data 块
+
+### 现象
+
+mock 机器人完成质检动作后在 zenoh 发布 `task/result_report` 事件，信封完整：
+
+```json
+{"status": 0, "data": {"task_id": "...", "action_id": "...", "action_type": "...", "action_status": 3,
+  "msg": "task success!", "result_report": {...}}, "timestamp": 1798...}
+```
+
+（mock 源码 `MockRobotCore.java` `taskResultReportEnvelope`；真机上报契约相同。）
+
+但调度侧从 fleet status 的 `completed_commands[].raw_result` 读到的内容**只剩 `timestamp`，`data` 块为缺失**——外部活动镜像（按真机契约提取 `raw_result.data.action_type/action_status/result_report`）存档后字段全空，上层等待 `action_status=3` 判定完成全部超时误判失败。12-25 五车压测 110 轮中 23 轮质检全部因此误报失败（动作实际已完成，`robot_reported_ms` 时间戳存在）。
+
+### 请 RMS 确认的问题
+
+11. `task/result_report` 事件的消费端在哪？转发到 `completed_commands[].raw_result` 的组装逻辑是什么，为什么 `data` 块没有透传？
+12. 真机上报的同名事件是否能正常透传 `data`（真机质检流程 action_status 判定历史上是好的）？mock 的事件形状与真机有无差异（topic 名、信封结构）？
+
 ## 六、建议的 RMS 侧优化方向（按收益排序，供讨论）
 
 1. **fleet status 加内存快照**：机器人状态上报/zenoh 消费时顺手更新内存快照，查询直接读快照返回——O(N) DB 聚合变 O(1) 内存读，改动只在查询路径，预计能基本消灭超时；
