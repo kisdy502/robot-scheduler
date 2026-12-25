@@ -136,7 +136,7 @@ public class ObservabilityController {
             @RequestParam(name = "page_num", required = false, defaultValue = "1") int pageNum,
             @RequestParam(name = "page_size", required = false, defaultValue = "20") int pageSize) {
         int safePage = Math.max(1, pageNum);
-        int safeSize = Math.min(Math.max(1, pageSize), 200);
+        int safeSize = Math.clamp(pageSize, 1, 200);
         long total = robotEventRepository.count(robotCode, eventType, severity);
         List<RobotEventRow> list = robotEventRepository
                 .findPage(robotCode, eventType, severity, (safePage - 1) * safeSize, safeSize)
@@ -166,7 +166,7 @@ public class ObservabilityController {
             @RequestParam(name = "page_num", required = false, defaultValue = "1") int pageNum,
             @RequestParam(name = "page_size", required = false, defaultValue = "50") int pageSize) {
         int safePage = Math.max(1, pageNum);
-        int safeSize = Math.min(Math.max(1, pageSize), 200);
+        int safeSize = Math.clamp(pageSize, 1, 200);
         long total = externalActivityRepository.count(robotCode, taskId);
         List<ExternalActivityRow> list = externalActivityRepository
                 .findPage(robotCode, taskId, (safePage - 1) * safeSize, safeSize)
