@@ -391,6 +391,94 @@ class FleetManagerTest {
         assertThat(trafficRegistry.isAwaitingStop("R001")).isTrue();
     }
 
+    // 车队链路降级宽限：状态轮询连续无数据且全队帧同时停更 → 暂缓失联扫册，
+    // 不下线、不保留交通、不弃任务（RMS 过载风暴的假离线连锁防护）
+    @Test
+    void sweepStaleRobots_deferredDuringFleetLinkDegrade() {
+        fleetManager.onStateTick(List.of(frame("R001", 0.5, 0.0, 80.0, null)));
+        trafficRegistry.tryAcquire("R001", List.of("P1#WP_A->WP_B"), java.util.Set.of("WP_B"),
+                Duration.ofSeconds(60));
+        RobotSnapshot snapshot = mirror.list().get(0);
+        snapshot.setUpdatedAtMillis(System.currentTimeMillis() - 16_000);
+        org.mockito.Mockito.when(stateSource.fetchStates())
+                .thenThrow(new RobotStateSourceException("rms down", new RuntimeException()));
+        for (int i = 0; i < 5; i++) {
+            fleetManager.pollStates();
+        }
+
+        fleetManager.sweepStaleRobots();
+
+        RobotSnapshot held = mirror.list().get(0);
+        assertThat(held.isOnline()).isTrue();
+        assertThat(trafficRegistry.isAwaitingStop("R001")).isFalse();
+        org.mockito.Mockito.verify(stateGateway, org.mockito.Mockito.never())
+                .stop(org.mockito.ArgumentMatchers.any());
+    }
+
+    // 宽限到期收敛：全队帧停更超过 linkDegradeMaxStaleSeconds 后放行扫册，给任务明确终态
+    @Test
+    void sweepStaleRobots_proceedsAfterLinkDegradeGraceCap() {
+        properties.setLinkDegradeMaxStaleSeconds(10);
+        fleetManager.onStateTick(List.of(frame("R001", 0.5, 0.0, 80.0, null)));
+        trafficRegistry.tryAcquire("R001", List.of("P1#WP_A->WP_B"), java.util.Set.of("WP_B"),
+                Duration.ofSeconds(60));
+        RobotSnapshot snapshot = mirror.list().get(0);
+        snapshot.setUpdatedAtMillis(System.currentTimeMillis() - 16_000);
+        org.mockito.Mockito.when(stateSource.fetchStates())
+                .thenThrow(new RobotStateSourceException("rms down", new RuntimeException()));
+        for (int i = 0; i < 5; i++) {
+            fleetManager.pollStates();
+        }
+
+        fleetManager.sweepStaleRobots();
+
+        assertThat(mirror.list().get(0).isOnline()).isFalse();
+        assertThat(trafficRegistry.isAwaitingStop("R001")).isTrue();
+    }
+
+    // 对比信号在（其他机器人帧正常）时不宽限：单车停更按真实失联立即扫册
+    @Test
+    void sweepStaleRobots_notDeferredWhenAnotherRobotIsFresh() {
+        fleetManager.onStateTick(List.of(frame("R001", 0.5, 0.0, 80.0, null)));
+        fleetManager.onStateTick(List.of(frame("R002", 1.0, 0.0, 80.0, null)));
+        mirror.find("R001").ifPresent(s -> s.setUpdatedAtMillis(System.currentTimeMillis() - 16_000));
+        org.mockito.Mockito.when(stateSource.fetchStates())
+                .thenThrow(new RobotStateSourceException("rms down", new RuntimeException()));
+        for (int i = 0; i < 5; i++) {
+            fleetManager.pollStates();
+        }
+
+        fleetManager.sweepStaleRobots();
+
+        assertThat(mirror.find("R001").orElseThrow().isOnline()).isFalse();
+        assertThat(mirror.find("R002").orElseThrow().isOnline()).isTrue();
+    }
+
+    // RMS 声明离线确认窗：翻转（offline→online→offline）不触发失联保留；
+    // 持续 offline 超过确认窗才保留交通/弃导航（假离线风暴防护，真实停机延迟收尾）
+    @Test
+    void rmsOfflineFlap_defersRelease_untilSustained() throws Exception {
+        properties.setRmsOfflineConfirmSeconds(0.03); // 30ms 确认窗，测试加速
+        trafficRegistry.tryAcquire("R001", List.of("P1#WP_A->WP_B"), java.util.Set.of("WP_B"),
+                Duration.ofSeconds(60));
+
+        RobotSnapshot offline = frame("R001", 0.5, 0.0, 80.0, null);
+        offline.setRmsOffline(true);
+        fleetManager.onStateTick(List.of(offline));
+        fleetManager.onStateTick(List.of(frame("R001", 0.6, 0.0, 80.0, null))); // 恢复帧清锚点
+        fleetManager.onStateTick(List.of(offline));                             // 再翻转，锚点重置
+
+        assertThat(mirror.list().get(0).isOnline()).isFalse();
+        assertThat(trafficRegistry.isAwaitingStop("R001")).isFalse();
+        org.mockito.Mockito.verify(stateGateway, org.mockito.Mockito.never())
+                .stop(org.mockito.ArgumentMatchers.any());
+
+        Thread.sleep(60); // 超过 30ms 确认窗
+        fleetManager.onStateTick(List.of(offline));
+
+        assertThat(trafficRegistry.isAwaitingStop("R001")).isTrue();
+    }
+
     // 清单同步缺失机器人：标记下线不可派，但仍保留在镜像中可见
     @Test
     void onInventorySync_missingRobot_goesOfflineButStaysVisible() {

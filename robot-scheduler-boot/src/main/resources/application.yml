@@ -57,7 +57,10 @@ robot:
       # 活跃业务流每 2 分钟内必有任务在跑或 API 活动（自动续约），不受影响；0 = 禁用自动回收
       lease-timeout-seconds: ${OWNERSHIP_LEASE_TIMEOUT_SECONDS:120}
     fleet:
-      state-interval-millis: ${FLEET_STATE_INTERVAL_MILLIS:1000}
+      # 状态轮询周期（fixedDelay 语义：上一轮完成后才计时下一轮，RMS 挂起不会堵线程）。
+      # 默认 2000ms 为 RMS 减压（车队状态聚合 O(N)，过载会以 HTTP 200+信封错误回退）；
+      # ⚠️ 链路降级宽限判据为连续 5 次无数据，须满足 interval×5 < stale-after-seconds（2s×5=10s < 15s）
+      state-interval-millis: ${FLEET_STATE_INTERVAL_MILLIS:2000}
       inventory-interval-millis: ${FLEET_INVENTORY_INTERVAL_MILLIS:10000}
       stale-after-seconds: 15.0
       off-graph-warning-interval-seconds: 30.0

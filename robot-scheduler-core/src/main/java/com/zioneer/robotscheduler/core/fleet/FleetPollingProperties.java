@@ -35,6 +35,20 @@ public class FleetPollingProperties {
     private double positionFrozenWarnSeconds = 360.0;
 
     /**
+     * 车队链路降级宽限（秒）：状态轮询连续无数据且全队帧停更时，暂缓 stale 下线扫册——
+     * 全队同时静默是 RMS 链路故障的签名而非全体机器人失联，保住在途任务（链路恢复帧续更后自然续跑）；
+     * 超过上限仍收敛为下线，链路长期不可用时要给任务明确终态。默认 600s。
+     */
+    private double linkDegradeMaxStaleSeconds = 600.0;
+
+    /**
+     * RMS 声明离线确认窗（秒）：rmsOffline 持续观测满该时长才执行失联保留/弃导航——
+     * 真实停机只是延迟收尾（期间立即不可派发），在线判定抖动（RMS 过载下实测整队翻转）
+     * 不再触发交通保留 + 任务连锁失败。默认 30s。
+     */
+    private double rmsOfflineConfirmSeconds = 30.0;
+
+    /**
      * RMS 地图编码 → 调度地图 floorId 映射（如 L1=F1）；
      * 空表示 RMS map_name 与 floorId 一致，直接透传。
      */

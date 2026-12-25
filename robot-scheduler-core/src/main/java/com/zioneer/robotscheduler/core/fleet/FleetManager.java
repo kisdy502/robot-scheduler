@@ -107,6 +107,21 @@ public class FleetManager {
     /** 位置冻结检测：robotCode → 锚点首次观测时间戳（告警后重置以实现周期重警）。 */
     private final Map<String, Long> frozenSinceByRobot = new ConcurrentHashMap<>();
 
+    /** RMS 声明离线确认锚点：robotCode → 首次观测到 rmsOffline 的时间戳（恢复在线帧即移除）。 */
+    private final Map<String, Long> rmsOfflineFirstSeenAt = new ConcurrentHashMap<>();
+
+    /** 状态轮询连续无数据次数（异常或空手而归；收到帧即清零）——链路降级判定输入。 */
+    private volatile int consecutiveEmptyPolls = 0;
+
+    /** 链路降级宽限告警已发标记（进入/退出各告警一次，防 5s 周期刷屏）。 */
+    private volatile boolean linkDegradeAnnounced = false;
+
+    /**
+     * 连续无数据轮询达到该次数视为链路可疑。不变式：state-interval × 本值必须小于
+     * stale-after-seconds（2s×5=10s < 15s），否则帧先过期、宽限后触发，防护失效。
+     */
+    private static final int LINK_SUSPECT_EMPTY_POLLS = 5;
+
     public FleetManager(RobotStateSource stateSource, FleetStateMirror fleetStateMirror,
                         TaskStateMirror taskStateMirror, MapManager mapManager,
                         TrafficRegistry trafficRegistry,
@@ -134,18 +149,26 @@ public class FleetManager {
     /**
      * 状态轮询（默认 1Hz）：失败时保持上一帧镜像并告警（对齐旧栈 stale 语义：由 sweep 判定过期）。
      */
-    @Scheduled(fixedDelayString = "${robot.scheduler.fleet.state-interval-millis:1000}",
+    @Scheduled(fixedDelayString = "${robot.scheduler.fleet.state-interval-millis:2000}",
             scheduler = "fleetStateScheduler")
     public void pollStates() {
         List<RobotSnapshot> frames;
         try {
             frames = stateSource.fetchStates();
         } catch (Exception e) {
+            consecutiveEmptyPolls++;
             log.warn("RMS 状态轮询失败，保持上一帧镜像: {}", e.getMessage());
             return;
         }
         if (!frames.isEmpty()) {
+            if (consecutiveEmptyPolls >= LINK_SUSPECT_EMPTY_POLLS) {
+                log.info("RMS 状态轮询恢复（此前连续 {} 次无数据），链路降级结束", consecutiveEmptyPolls);
+            }
+            consecutiveEmptyPolls = 0;
+            linkDegradeAnnounced = false;
             onStateTick(frames);
+        } else {
+            consecutiveEmptyPolls++;
         }
     }
 
@@ -172,6 +195,9 @@ public class FleetManager {
     public void sweepStaleRobots() {
         long staleMillis = (long) (properties.getStaleAfterSeconds() * 1000);
         long now = System.currentTimeMillis();
+        if (deferSweepDuringLinkDegrade(staleMillis, now)) {
+            return;
+        }
         for (RobotSnapshot snapshot : fleetStateMirror.list()) {
             if (snapshot.isOnline() && now - snapshot.getUpdatedAtMillis() > staleMillis) {
                 String robotCode = snapshot.getRobotCode();
@@ -206,6 +232,42 @@ public class FleetManager {
         nextStopRetryAt.remove(robotCode);
         routeRegistry.clear(robotCode);
         if (first) log.warn("机器人下线，保留交通占用: robot={}", robotCode);
+    }
+
+    /**
+     * 车队链路降级宽限：状态轮询连续无数据且全队帧同时停更 = RMS 链路故障签名，
+     * 不是全体机器人同时失联——暂缓 stale 扫册，保住在途任务与交通占用（链路恢复帧续更后自然续跑）。
+     * 宽限超过 {@code linkDegradeMaxStaleSeconds} 后放行扫册，链路长期不可用仍要给任务明确终态。
+     * 单车停更而其他车帧正常时不宽限（对比信号在，按真实失联处理）。
+     */
+    private boolean deferSweepDuringLinkDegrade(long staleMillis, long now) {
+        java.util.List<RobotSnapshot> snapshots = fleetStateMirror.list();
+        if (snapshots.isEmpty() || consecutiveEmptyPolls < LINK_SUSPECT_EMPTY_POLLS) {
+            return false;
+        }
+        boolean anyFresh = snapshots.stream()
+                .anyMatch(s -> now - s.getUpdatedAtMillis() <= staleMillis);
+        if (anyFresh) {
+            return false;
+        }
+        long oldestStaleMillis = snapshots.stream()
+                .mapToLong(s -> now - s.getUpdatedAtMillis()).max().orElse(0);
+        long maxStaleMillis = (long) (properties.getLinkDegradeMaxStaleSeconds() * 1000);
+        if (oldestStaleMillis >= maxStaleMillis) {
+            if (linkDegradeAnnounced) {
+                log.warn("RMS 链路降级宽限到期（全队帧停更 {}s > 上限 {}s），恢复失联扫册",
+                        oldestStaleMillis / 1000, maxStaleMillis / 1000);
+                linkDegradeAnnounced = false;
+            }
+            return false;
+        }
+        if (!linkDegradeAnnounced) {
+            linkDegradeAnnounced = true;
+            log.warn("RMS 链路降级：状态轮询连续 {} 次无数据且全队帧停更（最老 {}s），"
+                            + "暂缓失联扫册保住在途任务（宽限上限 {}s）",
+                    consecutiveEmptyPolls, oldestStaleMillis / 1000, maxStaleMillis / 1000);
+        }
+        return true;
     }
 
     /**
@@ -247,11 +309,20 @@ public class FleetManager {
             // 写时复制：帧融合发生在副本上，upsert 发布后旧实例立即冻结（消除并发读者撕裂读）
             RobotSnapshot snapshot = mergeFrame(existing, frame);
             if (Boolean.TRUE.equals(frame.getRmsOffline())) {
-                // 明确离线与 stale 采用同样的保留策略，后续状态恢复再确认停止。
+                // RMS 声明离线：立即下线不可派，但失联保留/弃导航需持续观测满确认窗——
+                // RMS 过载下在线判定会整队翻转（假离线风暴），抖动不应触发任务连锁死亡；
+                // 真实停机只是延迟 rmsOfflineConfirmSeconds 收尾。
                 snapshot.setOnline(false);
                 snapshot.setDispatchable(false);
-                releaseResourcesForOffline(snapshot.getRobotCode());
+                long firstSeenAt = rmsOfflineFirstSeenAt
+                        .computeIfAbsent(snapshot.getRobotCode(), key -> now);
+                if (now - firstSeenAt >= (long) (properties.getRmsOfflineConfirmSeconds() * 1000)) {
+                    rmsOfflineFirstSeenAt.remove(snapshot.getRobotCode());
+                    // 确认持续离线：与 stale 采用同样的保留策略，后续状态恢复再确认停止。
+                    releaseResourcesForOffline(snapshot.getRobotCode());
+                }
             } else {
+                rmsOfflineFirstSeenAt.remove(snapshot.getRobotCode());
                 snapshot.setOnline(true);
             }
             snapshot.setUpdatedAtMillis(now);

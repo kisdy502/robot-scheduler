@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * 查询接口 wire 契约（信封 + 列表页双形态解析）。
@@ -122,6 +123,46 @@ class PageEnvelopeWireTest {
             Map<String, String> names = c.fetchRobotNameMap();
             assertThat(names).containsEntry("R001", "机器人一");
             assertThat(c.fetchRobotMapCodeMap()).containsEntry("R002", "mapB");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    // RMS 过载风暴实测形态：HTTP 200 + {"status":15000,"msg":"服务器内部错误","data":null}。
+    // 必须按不可用抛出（镜像保持上一帧），误判空车队会让全队假离线、连锁杀任务
+    @Test
+    void fetchStatus_envelopeError_throwsUnavailableInsteadOfEmptyList() throws Exception {
+        String json = "{\"status\":15000,\"msg\":\"服务器内部错误\",\"data\":null}";
+        HttpServer server = serve("/api/v1/robot-management/rmf/fleets/F1/status", json, null);
+        try {
+            assertThatThrownBy(() -> client(server).fetchStatus("F1", null))
+                    .isInstanceOf(RmsUnavailableException.class)
+                    .hasMessageContaining("15000");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void fetchInventory_envelopeError_throwsUnavailable() throws Exception {
+        String json = "{\"status\":15000,\"msg\":\"服务器内部错误\",\"data\":null}";
+        HttpServer server = serve("/api/v1/robot-management/rmf/fleets/F1/inventory", json, null);
+        try {
+            assertThatThrownBy(() -> client(server).fetchInventory("F1"))
+                    .isInstanceOf(RmsUnavailableException.class)
+                    .hasMessageContaining("15000");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    // 裸 data 兼容形态（无 status 字段）不受信封校验影响
+    @Test
+    void fetchStatus_bareDataForm_withoutStatusStillParses() throws Exception {
+        String json = "{\"data\":{\"robots\":[]}}";
+        HttpServer server = serve("/api/v1/robot-management/rmf/fleets/F1/status", json, null);
+        try {
+            assertThat(client(server).fetchStatus("F1", null)).isEmpty();
         } finally {
             server.stop(0);
         }

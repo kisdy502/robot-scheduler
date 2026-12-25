@@ -68,7 +68,8 @@ public class HttpRobotManagementClient implements RobotManagementClient {
 
     @Override
     public List<RmsInventoryRobot> fetchInventory(String fleetName) {
-        RmsEnvelope<RmsInventoryPage> envelope = executeQuery("inventory", api.inventory(fleetName));
+        RmsEnvelope<RmsInventoryPage> envelope = requireValidEnvelope(
+                executeQuery("inventory", api.inventory(fleetName)), "inventory");
         RmsInventoryPage page = envelope == null ? null : envelope.getData();
         return page == null ? List.of() : page.getRobots();
     }
@@ -78,7 +79,8 @@ public class HttpRobotManagementClient implements RobotManagementClient {
         // robotName 为空 → null，Retrofit 自动省略 query 参数（对齐旧 uriBuilder 条件拼参）
         String query = robotName == null || robotName.isBlank() ? null : robotName;
         try {
-            RmsEnvelope<RmsStatusPage> envelope = executeQuery("status", api.fleetStatus(fleetName, query));
+            RmsEnvelope<RmsStatusPage> envelope = requireValidEnvelope(
+                    executeQuery("status", api.fleetStatus(fleetName, query)), "status");
             // 报文追踪只打带回执的帧（completed_commands 非空 = 命令完成/任务结果）；
             // 纯状态帧（位置/电量心跳）静默，避免 1Hz 噪音淹没关键消息
             if (envelope != null && envelope.getData() != null && hasCompletedCommands(envelope.getData())) {
@@ -295,10 +297,28 @@ public class HttpRobotManagementClient implements RobotManagementClient {
         }
     }
 
+    /**
+     * 查询信封错误校验：HTTP 200 但 status 非 0 且 data 缺失 = RMS 服务级错误（实测过载风暴形态
+     * {"status":15000,"msg":"服务器内部错误","data":null}），必须按不可用抛出而不是当空结果——
+     * 误当空车队会让镜像把全队判假离线、连锁杀任务。status 缺省（裸 data 兼容形态）与
+     * status=0 不受影响；带 data 的非 0 信封按业务数据放行（命令端点契约由 data 决定）。
+     */
+    private <T extends RmsEnvelope<?>> T requireValidEnvelope(T envelope, String what) {
+        if (envelope != null && envelope.getStatus() != null && envelope.getStatus() != 0
+                && envelope.getData() == null) {
+            log.warn("RMS {} request failed, envelope status={} msg={}", what,
+                    envelope.getStatus(), envelope.getMsg());
+            throw new RmsUnavailableException("RMS " + what + " query failed: envelope status="
+                    + envelope.getStatus() + (envelope.getMsg() == null ? "" : " " + envelope.getMsg()), null);
+        }
+        return envelope;
+    }
+
     /** 管理清单查询（供 nameMap/mapCodeMap/profiles 三个消费方），任何失败仅告警返回空列表。 */
     private List<RmsAdminRobotPage.RmsAdminRobot> fetchAdminRobots() {
         try {
-            RmsEnvelope<RmsAdminRobotPage> envelope = executeQuery("robots", api.adminRobots(1, 200));
+            RmsEnvelope<RmsAdminRobotPage> envelope = requireValidEnvelope(
+                    executeQuery("robots", api.adminRobots(1, 200)), "robots");
             RmsAdminRobotPage page = envelope == null ? null : envelope.getData();
             return page == null ? List.of() : page.getList();
         } catch (RmsUnavailableException e) {
